@@ -1224,16 +1224,19 @@ class NihilController:
         """Met à jour l'image d'un ou plusieurs containers et les recrée à l'identique."""
         container_names: List[str] = getattr(args, "names", []) or []
         upgrade_all = getattr(args, "all", False)
+        upgrade_stopped = getattr(args, "stopped", False)
         start_after_upgrade = getattr(args, "start", False)
 
-        if upgrade_all and container_names:
-            print(self.formatter.error("Use either explicit container names or --all, not both."))
+        if (upgrade_all or upgrade_stopped) and container_names:
+            print(self.formatter.error("Use either explicit container names, --all, or --stopped."))
             return 1
 
-        if upgrade_all:
+        if upgrade_all or upgrade_stopped:
             nihil_containers = self.manager.list_containers(all=True)
+            if upgrade_stopped:
+                nihil_containers = [c for c in nihil_containers if c.status in {"exited", "created"}]
             if not nihil_containers:
-                print(self.formatter.warning("No nihil containers found."))
+                print(self.formatter.warning("No stopped nihil containers found." if upgrade_stopped else "No nihil containers found."))
                 return 0
             container_names = [c.name for c in nihil_containers]
 
@@ -1315,9 +1318,8 @@ class NihilController:
             return 1
 
         errors = 0
+        pulled_images: set[str] = set()
         for container_name in container_names:
-            print()
-            print(self.formatter.section_header(f"UPGRADING '{container_name}'", "⬆️  "))
 
             # 1. Récupérer le container
             container = self.manager.get_container(container_name)
@@ -1401,17 +1403,12 @@ class NihilController:
             current_label = self.manager.short_image_name(current_image_tag)
             if current_display_version:
                 current_label = f"{current_label} ({current_display_version})"
-            print(self.formatter.info(f"Container image: {current_label} ({current_image_tag})"))
-            if target_image != current_image_tag:
-                print(self.formatter.info(f"Targeting image: {target_image}"))
-            for change in config_changes:
-                print(self.formatter.info(f"Changing {change}"))
-
             # 3. Pull la nouvelle image (uniquement si --pull)
-            if do_pull:
+            if do_pull and target_image not in pulled_images:
                 print(self.formatter.info(f"Pulling '{target_image}'..."))
                 try:
                     self.manager._pull_with_progress(target_image)
+                    pulled_images.add(target_image)
                 except Exception as e:
                     print(self.formatter.error(f"Failed to pull image '{target_image}': {e}"))
                     errors += 1
@@ -1422,7 +1419,7 @@ class NihilController:
                     self.manager.client.images.get(target_image)
                 except Exception:
                     print(self.formatter.error(
-                        f"Image '{target_image}' not found locally. "
+                        f"Image '{target_image}' for '{container_name}' not found locally. "
                         f"Run 'nihil update' or 'nihil upgrade --pull' first."
                     ))
                     errors += 1
@@ -1442,13 +1439,17 @@ class NihilController:
                 pass
 
             if old_id and new_id and old_id == new_id and not force_upgrade and not config_changes:
-                print(self.formatter.info(
-                    "Container is already running on this image. "
-                    "Use --force to recreate anyway, --pull to fetch a newer one, or pass config changes."
-                ))
                 if start_after_upgrade:
                     container_to_enter = container
                 continue
+
+            print()
+            print(self.formatter.section_header(f"UPGRADING '{container_name}'", "⬆️  "))
+            print(self.formatter.info(f"Container image: {current_label} ({current_image_tag})"))
+            if target_image != current_image_tag:
+                print(self.formatter.info(f"Targeting image: {target_image}"))
+            for change in config_changes:
+                print(self.formatter.info(f"Changing {change}"))
 
             print(self.formatter.info("Backing up container specific files..."))
             paths_to_preserve = [

@@ -64,7 +64,7 @@ class TestMainEntryPoint:
 class TestUpgradeContainerState:
     @pytest.mark.parametrize("status", ["running", "exited"])
     @pytest.mark.parametrize("saved_files", [{}, {"/root/.zsh_history": b"archive"}])
-    @pytest.mark.parametrize("mode", ["named", "all", "start", "restore-error"])
+    @pytest.mark.parametrize("mode", ["named", "all", "stopped", "start", "restore-error"])
     def test_upgrade_preserves_state(self, status, saved_files, mode):
         from nihil.cli.controller import NihilController
 
@@ -80,6 +80,11 @@ class TestUpgradeContainerState:
         new_container = SimpleNamespace(status="created", attrs={})
         manager.get_container.return_value = container
         manager.list_containers.return_value = [container]
+        if mode == "stopped":
+            manager.list_containers.return_value += [
+                SimpleNamespace(name="active", status="running"),
+                SimpleNamespace(name="paused", status="paused"),
+            ]
         manager.snapshot_container_config.return_value = {
             "image": "nihil/full:local", "environment": {}
         }
@@ -93,13 +98,21 @@ class TestUpgradeContainerState:
         if mode == "restore-error":
             manager.restore_container_data.side_effect = RuntimeError("restore failed")
         args = SimpleNamespace(
-            names=[] if mode == "all" else ["lab"],
-            all=mode == "all", start=mode == "start",
+            names=[] if mode in {"all", "stopped"} else ["lab"],
+            all=mode == "all", stopped=mode == "stopped", start=mode == "start",
         )
+
+        if mode == "stopped" and status == "running":
+            assert controller._cmd_upgrade(args) == 0
+            manager.get_container.assert_not_called()
+            manager.recreate_container.assert_not_called()
+            return
 
         failed = mode == "restore-error" and bool(saved_files)
         assert controller._cmd_upgrade(args) == (1 if failed else 0)
 
+        if mode == "stopped":
+            manager.get_container.assert_called_once_with("lab")
         keep_running = status == "running" or mode == "start"
         assert (new_container.status == "running") == keep_running
         if keep_running or saved_files:
@@ -643,3 +656,36 @@ def test_every_variant_is_buildable():
     assert mapping["full"] == "Dockerfile"
     assert mapping["mobile"] == "Dockerfile.mobile"
     assert mapping["test"] == "Dockerfile.test"
+
+
+@pytest.mark.parametrize("pull", [False, True])
+def test_upgrade_skips_current_containers_silently_and_pulls_shared_image_once(pull, capsys):
+    from nihil.cli.controller import NihilController
+
+    controller = NihilController.__new__(NihilController)
+    controller.formatter = MagicMock()
+    controller.formatter.info.side_effect = lambda message: message
+    controller.config = SimpleNamespace(x11_by_default=False, wayland_by_default=False)
+    manager = controller.manager = MagicMock()
+    image = SimpleNamespace(id="same", short_id="same")
+    manager.get_container.side_effect = [
+        SimpleNamespace(name=name, image=image, status="exited") for name in ("one", "two")
+    ]
+    manager.snapshot_container_config.side_effect = [
+        {"image": "nihil/full:snapshot", "environment": {}},
+        {"image": "nihil/full:snapshot", "environment": {}},
+    ]
+    manager.refresh_display_forwarding.return_value = False
+    manager._variant_for_image_tag.return_value = "full"
+    manager.AVAILABLE_IMAGES = {"full": "ghcr.io/thenullpigeons/full:dev"}
+    manager.client.images.get.return_value = image
+    args = SimpleNamespace(names=["one", "two"], pull=pull)
+    assert controller._cmd_upgrade(args) == 0
+    controller.formatter.section_header.assert_not_called()
+    manager.recreate_container.assert_not_called()
+    assert manager._pull_with_progress.call_count == int(pull)
+    output = capsys.readouterr().out
+    assert "already" not in output
+    if not pull:
+        assert output == ""
+    assert "Container image:" not in output
