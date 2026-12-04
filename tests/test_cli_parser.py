@@ -97,6 +97,14 @@ class TestCreateParser:
         assert args.name == "box"
         assert args.vpn == "~/vpn/client.ovpn"
 
+    def test_examples_are_out_of_help(self, capsys):
+        parser = create_parser()
+        assert "nihil start pentest" not in parser.format_help()
+        with pytest.raises(SystemExit) as exit_info:
+            parser.parse_args(["--examples"])
+        assert exit_info.value.code == 0
+        assert "nihil start pentest --privileged" in capsys.readouterr().out
+
     def test_parse_stop(self):
         parser = create_parser()
         args = parser.parse_args(["stop", "c1"])
