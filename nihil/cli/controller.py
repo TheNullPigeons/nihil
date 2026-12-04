@@ -1051,7 +1051,8 @@ class NihilController:
             workspace_path = self.manager.get_container_workspace_path(container) if wipe else None
             if container.status == "running":
                 print(self.formatter.info(f"Stopping container '{container_name}'..."))
-                self.manager.stop_container(container)
+                # Removed right after: no point waiting long for a clean shutdown.
+                self.manager.stop_container(container, timeout=2)
             print(self.formatter.info(f"Removing container '{container_name}'..."))
             self.manager.remove_container(container, force=args.force)
             browser_ui_clear_password(container_name)

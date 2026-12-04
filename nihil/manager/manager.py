@@ -554,10 +554,10 @@ class NihilManager:
         except docker.errors.APIError as e:
             raise ContainerStartFailed(name=getattr(container, "name", "<unknown>"), message=f"Erreur start: {e}")
 
-    def stop_container(self, container) -> bool:
+    def stop_container(self, container, timeout: int = 10) -> bool:
         self._backup_hosts(container)
         try:
-            container.stop()
+            container.stop(timeout=timeout)
             return True
         except docker.errors.APIError as e:
             raise ContainerStopFailed(name=getattr(container, "name", "<unknown>"), message=f"Erreur stop: {e}")
