@@ -27,6 +27,54 @@ class _ExplicitValueAction(argparse.Action):
         setattr(namespace, f"{self.dest}_explicit", True)
 
 
+EXAMPLES = """Examples:
+  nihil --version                      Display version
+  nihil --help                         Display this help
+  nihil info                           Show images and containers
+  nihil start pentest --privileged     Start a privileged container
+  nihil start pentest --verbose        Show detailed startup information
+  nihil exec pentest                   Connect to a container
+  nihil remove test1 test2 --force     Remove multiple containers
+  nihil uninstall                      Remove default image
+  nihil update                         Update all installed images
+  nihil update ad                      Update the ad image only
+  nihil upgrade                        Upgrade all nihil containers (interactive)
+  nihil restart pentest                Restart a specific container
+  nihil restart pentest defender       Restart multiple containers
+  nihil upgrade pentest                Upgrade a specific container
+  nihil upgrade pentest defender        Upgrade multiple containers
+  nihil upgrade pentest -e TOKEN=abc   Recreate a container with an extra env var
+  nihil exec pentest -e DEBUG=1 -- env Run a command with an extra env var
+  nihil resources install              Clone the shared nihil-resources catalog
+  nihil resources update               git pull the local nihil-resources catalog
+  nihil resources sync                 Fetch tools listed in catalog/resources.toml
+  nihil resources status               Show local nihil-resources status
+  nihil image list                    List available and local image variants
+  nihil image status                  Show configured image sources
+  nihil image customize               Select tools for a personal image branch
+  nihil image customize full --git-del
+                                      Recreate the local clone and reuse its remote branch
+  nihil image switch upstream          Use the upstream nihil-images source
+  nihil image switch personal          Use the personal fork source
+  nihil image channel dev              Pull upstream development images
+  nihil image channel main             Return to stable upstream images
+  nihil build full                   Build the active remote source locally with Docker
+  nihil build                         Show only major Docker build steps
+  nihil build -v                      Show complete Docker build output
+  nihil build ad --source owner/repo --ref dev
+                                      Clone a remote branch and build it locally
+"""
+
+
+class _ExamplesAction(argparse.Action):
+    def __init__(self, option_strings, dest, **kwargs):
+        super().__init__(option_strings, dest, nargs=0, default=argparse.SUPPRESS, **kwargs)
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        print(EXAMPLES, end="")
+        parser.exit()
+
+
 def _add_start_options(parser: argparse.ArgumentParser) -> None:
     privilege = parser.add_mutually_exclusive_group()
     privilege.add_argument("--privileged", dest="privileged", action="store_true", default=None, help="Privileged mode")
@@ -79,47 +127,10 @@ def create_parser() -> argparse.ArgumentParser:
         prog="nihil",
         description="Nihil - by 0xbbuddha and Goultarde",
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""
-Examples:
-  nihil --version                      Display version
-  nihil --help                         Display this help
-  nihil info                           Show images and containers
-  nihil start pentest --privileged     Start a privileged container
-  nihil start pentest --verbose        Show detailed startup information
-  nihil exec pentest                   Connect to a container
-  nihil remove test1 test2 --force     Remove multiple containers
-  nihil uninstall                      Remove default image
-  nihil update                         Update all installed images
-  nihil update ad                      Update the ad image only
-  nihil upgrade                        Upgrade all nihil containers (interactive)
-  nihil restart pentest                Restart a specific container
-  nihil restart pentest defender       Restart multiple containers
-  nihil upgrade pentest                Upgrade a specific container
-  nihil upgrade pentest defender        Upgrade multiple containers
-  nihil upgrade pentest -e TOKEN=abc   Recreate a container with an extra env var
-  nihil exec pentest -e DEBUG=1 -- env Run a command with an extra env var
-  nihil resources install              Clone the shared nihil-resources catalog
-  nihil resources update               git pull the local nihil-resources catalog
-  nihil resources sync                 Fetch tools listed in catalog/resources.toml
-  nihil resources status               Show local nihil-resources status
-  nihil image list                    List available and local image variants
-  nihil image status                  Show configured image sources
-  nihil image customize               Select tools for a personal image branch
-  nihil image customize full --git-del
-                                      Recreate the local clone and reuse its remote branch
-  nihil image switch upstream          Use the upstream nihil-images source
-  nihil image switch personal          Use the personal fork source
-  nihil image channel dev              Pull upstream development images
-  nihil image channel main             Return to stable upstream images
-  nihil build full                   Build the active remote source locally with Docker
-  nihil build                         Show only major Docker build steps
-  nihil build -v                      Show complete Docker build output
-  nihil build ad --source owner/repo --ref dev
-                                      Clone a remote branch and build it locally
-
-        """
+        epilog="Run 'nihil --examples' for usage examples.",
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    parser.add_argument("--examples", action=_ExamplesAction, help="Show usage examples and exit")
     subparsers = parser.add_subparsers(dest="command", help="Available commands", metavar="COMMAND")
 
     info_parser = subparsers.add_parser("info", help="Display information about images and containers", allow_abbrev=False)
