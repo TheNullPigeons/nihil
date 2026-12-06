@@ -1062,20 +1062,17 @@ class NihilController:
         return 1 if errors > 0 else 0
 
     @staticmethod
-    def _is_protected_path(path: Path) -> bool:
-        """True for paths too dangerous to ever delete: the filesystem root, the
-        home directory, or any directory that contains the home or the current
-        working directory. This guard is never bypassed, even with --force."""
+    def _is_nihil_workspace(path: Path, container_name: str) -> bool:
+        """True only for the workspace nihil created itself: ~/.nihil/workspaces/<container>.
+        Workspaces mounted with --workspace or --workspace-here belong to the user and are
+        never deleted. Symlinks are resolved, so a link out of ~/.nihil is refused too.
+        This guard is never bypassed, even with --force."""
         try:
             resolved = path.expanduser().resolve()
+            expected = (NIHIL_HOME / "workspaces").resolve() / container_name
         except (OSError, RuntimeError):
-            return True  # cannot resolve: refuse rather than risk it
-        home = Path.home().resolve()
-        cwd = Path.cwd().resolve()
-        protected = {Path(resolved.anchor), home}
-        protected.update(home.parents)
-        protected.update(cwd.parents)
-        return resolved in protected
+            return False  # cannot resolve: refuse rather than risk it
+        return resolved == expected
 
     def _wipe_workspace(self, container_name: str, workspace_path: Optional[str], skip_confirm: bool) -> None:
         """Permanently delete a container's /workspace directory on the host, once it has been removed."""
@@ -1085,11 +1082,11 @@ class NihilController:
             print(self.formatter.info(f"No /workspace mount found for '{container_name}'; nothing to wipe."))
             return
         path = Path(workspace_path)
-        if self._is_protected_path(path):
+        if not self._is_nihil_workspace(path, container_name):
             print(self.formatter.error(
-                f"Refusing to wipe '{path}': it is a protected directory "
-                "(filesystem root, your home, or a parent of your working directory). "
-                "Delete it manually if you really mean to."
+                f"Refusing to wipe '{path}': --wipe only deletes workspaces nihil created in "
+                f"{NIHIL_HOME / 'workspaces'}. This one was mounted with --workspace or "
+                "--workspace-here; delete it manually if you really mean to."
             ), file=sys.stderr)
             return
         if not path.exists():

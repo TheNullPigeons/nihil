@@ -224,7 +224,7 @@ def create_parser() -> argparse.ArgumentParser:
     remove_parser = subparsers.add_parser("remove", help="Remove one or more containers")
     remove_parser.add_argument("names", nargs="*", help="Container name(s)")
     remove_parser.add_argument("--force", "-f", action="store_true", help="Force removal")
-    remove_parser.add_argument("--wipe", action="store_true", help="Also permanently delete each container's /workspace directory on the host (asks for confirmation unless --force is also set)")
+    remove_parser.add_argument("--wipe", action="store_true", help="Also permanently delete each container's workspace in ~/.nihil/workspaces (asks for confirmation unless --force is also set). Workspaces mounted with --workspace or --workspace-here are never deleted.")
 
     install_parser = subparsers.add_parser("install", help="Install or update nihil images")
     install_parser.add_argument("image", nargs="?", default=None, metavar="VARIANT", help="Image variant to install (full|ad|web|defender|mobile). If not specified, prompted to select.")
