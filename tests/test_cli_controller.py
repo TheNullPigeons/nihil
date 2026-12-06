@@ -540,7 +540,14 @@ class TestResolveDisplayForwarding:
 
 
 class TestWipeWorkspaceGuard:
-    """The --wipe guard must never delete a catastrophic host path, even with --force."""
+    """--wipe may only delete ~/.nihil/workspaces/<container>, never a user directory, even with --force."""
+
+    @pytest.fixture
+    def nihil_home(self, tmp_path, monkeypatch):
+        home = tmp_path / ".nihil"
+        (home / "workspaces").mkdir(parents=True)
+        monkeypatch.setattr("nihil.cli.controller.NIHIL_HOME", home)
+        return home
 
     def _controller(self):
         from nihil.cli.controller import NihilController
@@ -549,42 +556,42 @@ class TestWipeWorkspaceGuard:
         controller.formatter = NihilFormatter(use_colors=False)
         return controller
 
-    def test_protected_paths_detected(self):
-        from pathlib import Path
-        c = self._controller()
-        assert c._is_protected_path(Path("/")) is True
-        assert c._is_protected_path(Path.home()) is True
-        assert c._is_protected_path(Path.home().parent) is True
-
-    def test_wipe_refuses_home_even_with_force(self, monkeypatch):
-        from pathlib import Path
-        c = self._controller()
-        called = []
-        monkeypatch.setattr("shutil.rmtree", lambda *a, **k: called.append(a))
-        c._wipe_workspace("box", str(Path.home()), skip_confirm=True)
-        assert called == []  # guard blocked the deletion
-
-    def test_wipe_deletes_a_safe_dir_with_force(self, tmp_path, monkeypatch):
-        c = self._controller()
-        target = tmp_path / "ws"
+    def test_wipes_nihil_workspace_with_force(self, nihil_home):
+        target = nihil_home / "workspaces" / "box"
         target.mkdir()
         (target / "file.txt").write_text("x")
-        # A deep temp dir is not protected: --force wipes it without a prompt.
-        c._wipe_workspace("box", str(target), skip_confirm=True)
+        self._controller()._wipe_workspace("box", str(target), skip_confirm=True)
         assert not target.exists()
 
-    def test_wipe_respects_declined_confirmation(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize("make_target", [
+        lambda tmp, home: tmp / "Downloads",                      # --workspace / --workspace-here
+        lambda tmp, home: home / "workspaces",                    # the parent of every workspace
+        lambda tmp, home: home / "workspaces" / "other",          # another container's workspace
+        lambda tmp, home: home / "workspaces" / "box" / "sub",    # a subfolder
+    ])
+    def test_refuses_any_other_directory_even_with_force(self, tmp_path, nihil_home, make_target):
+        target = make_target(tmp_path, nihil_home)
+        target.mkdir(parents=True, exist_ok=True)
+        (target / "keep.txt").write_text("x")
+        self._controller()._wipe_workspace("box", str(target), skip_confirm=True)
+        assert (target / "keep.txt").exists()
+
+    def test_refuses_symlink_pointing_outside(self, tmp_path, nihil_home):
+        user_dir = tmp_path / "Downloads"
+        user_dir.mkdir()
+        (user_dir / "keep.txt").write_text("x")
+        link = nihil_home / "workspaces" / "box"
+        link.symlink_to(user_dir)
+        self._controller()._wipe_workspace("box", str(link), skip_confirm=True)
+        assert (user_dir / "keep.txt").exists()
+
+    def test_respects_declined_confirmation(self, nihil_home, monkeypatch):
         import sys
-        c = self._controller()
-        target = tmp_path / "ws"
+        target = nihil_home / "workspaces" / "box"
         target.mkdir()
-        called = []
-        monkeypatch.setattr("shutil.rmtree", lambda *a, **k: called.append(a))
-        # Without --force the user is asked; a 'no' must keep the directory.
         fake_confirm = type("C", (), {"ask": staticmethod(lambda *a, **k: False)})
         monkeypatch.setitem(sys.modules, "rich.prompt", type("M", (), {"Confirm": fake_confirm}))
-        c._wipe_workspace("box", str(target), skip_confirm=False)
-        assert called == []
+        self._controller()._wipe_workspace("box", str(target), skip_confirm=False)
         assert target.exists()
 
 
