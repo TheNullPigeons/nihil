@@ -1,0 +1,172 @@
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+import io
+import subprocess
+import tarfile
+
+import docker.errors
+import pytest
+
+from nihil.cli.controller import NihilController
+from nihil.cli.parser import create_parser
+from nihil.exceptions import ContainerCreateFailed, ContainerStartFailed
+from nihil.manager.manager import NihilManager
+from nihil.manager.systemd import BOOTSTRAP, BOOTSTRAP_PATH, POSTGRESQL_DROPIN
+
+
+@pytest.fixture
+def manager():
+    manager = object.__new__(NihilManager)
+    manager.client = MagicMock()
+    manager.client.version.return_value = {"Os": "linux", "Version": "28.0.0"}
+    manager.client.info.return_value = {"CgroupVersion": "2"}
+    manager.client.images.get.return_value.attrs = {"Config": {"Labels": {"org.nihil.systemd": "1"}}}
+    manager.client.containers.create.return_value.get_archive.return_value = ([], {})
+    return manager
+
+
+@pytest.mark.parametrize("command", ["start", "upgrade"])
+def test_parser_systemd(command):
+    assert create_parser().parse_args([command, "lab", "--systemd"]).systemd
+    assert not create_parser().parse_args([command, "lab"]).systemd
+
+
+@pytest.mark.parametrize("incompatible", ["engine", "os", "cgroups", "image"])
+def test_systemd_rejects_unsupported_configuration(manager, incompatible):
+    if incompatible == "engine":
+        manager.client.version.return_value["Version"] = "27.5.0"
+    elif incompatible == "os":
+        manager.client.version.return_value["Os"] = "windows"
+    elif incompatible == "cgroups":
+        manager.client.info.return_value["CgroupVersion"] = "1"
+    else:
+        manager.client.images.get.return_value.attrs = {}
+        manager.client.containers.run.side_effect = docker.errors.ContainerError(
+            None, 1, "test", "nihil/full:test", b"missing systemd")
+    with pytest.raises(ContainerCreateFailed):
+        manager.create_container("lab", image="nihil/full:test", systemd=True)
+    manager.client.containers.create.assert_not_called()
+
+
+def test_legacy_image_is_prepared_and_recreation_reinstalls_bootstrap(manager):
+    manager.client.images.get.return_value.attrs = {}
+    manager.create_container("lab", image="nihil/full:old", systemd=True,
+                             disable_my_resources=True, disable_nihil_resources=True)
+    config = manager.client.containers.create.call_args.kwargs
+    assert config["entrypoint"] == ["/bin/bash", BOOTSTRAP_PATH]
+    manager.client.containers.run.assert_called_once()
+    container = manager.client.containers.create.return_value
+    target, archive = container.put_archive.call_args.args
+    assert target == "/"
+    with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+        assert tar.extractfile("opt/nihil-systemd.sh").read() == BOOTSTRAP.encode()
+        assert tar.extractfile("etc/systemd/system/postgresql.service.d/20-nihil-container.conf").read() == POSTGRESQL_DROPIN.encode()
+    subprocess.run(["bash", "-n"], input=BOOTSTRAP, text=True, check=True)
+
+    snapshot = {"name": "lab", "image": "nihil/full:old", "systemd": True,
+                "privileged": False, "network_mode": "bridge", "volumes": {},
+                "environment": {}, "ports": {}, "cap_add": [], "devices": []}
+    container.put_archive.reset_mock()
+    manager.recreate_container(snapshot)
+    container.put_archive.assert_called_once()
+
+
+def test_failed_bootstrap_upload_removes_only_the_new_container(manager):
+    manager.client.images.get.return_value.attrs = {}
+    container = manager.client.containers.create.return_value
+    container.put_archive.return_value = False
+    with pytest.raises(ContainerCreateFailed, match="Could not prepare systemd"):
+        manager.create_container("lab", image="nihil/full:old", systemd=True,
+                                 disable_my_resources=True, disable_nihil_resources=True)
+    container.remove.assert_called_once_with(force=True)
+
+
+@pytest.mark.parametrize("mode", ["standard", "privileged", "sys-admin", "no-postgres"])
+def test_postgresql_adaptation_is_limited_to_standard_systemd_containers(manager, mode):
+    container = manager.client.containers.create.return_value
+    config = {"name": "lab", "command": ["systemd"], "privileged": mode == "privileged"}
+    if mode == "sys-admin":
+        config["cap_add"] = ["SYS_ADMIN"]
+    if mode == "no-postgres":
+        container.get_archive.side_effect = docker.errors.NotFound("No PostgreSQL unit")
+    manager._prepare_systemd_container(container, config)
+    assert container.put_archive.called is (mode == "standard")
+    if mode == "standard":
+        assert "--reuid=postgres --regid=postgres --init-groups" in POSTGRESQL_DROPIN
+        assert "ProtectSystem=" not in POSTGRESQL_DROPIN
+        assert "NoNewPrivileges=" not in POSTGRESQL_DROPIN
+
+
+def test_create_and_recreate_preserve_systemd(manager):
+    manager.create_container("lab", image="nihil/full:test", systemd=True,
+                             disable_my_resources=True, disable_nihil_resources=True,
+                             environment={"TARGET": "test"})
+    created = manager.client.containers.create.call_args.kwargs
+    assert created["command"] == ["systemd"]
+    assert created["security_opt"] == ["writable-cgroups=true"]
+    assert created["cgroupns"] == "private"
+    assert set(created["tmpfs"]) == {"/run", "/run/lock"}
+    assert created["stop_signal"] == "SIGRTMIN+3"
+    assert created["environment"] == {"TARGET": "test", "container": "docker"}
+    assert not created["privileged"]
+
+    container = SimpleNamespace(name="lab", image=SimpleNamespace(tags=["nihil/full:test"]), attrs={
+        "Config": {"Cmd": created["command"], "Env": ["TARGET=test", "container=docker"],
+                   "StopSignal": created["stop_signal"], "Entrypoint": ["/opt/nihil/runtime/entrypoint.sh"]},
+        "HostConfig": {"SecurityOpt": created["security_opt"], "Tmpfs": created["tmpfs"],
+                       "CgroupnsMode": created["cgroupns"]},
+    })
+    snapshot = manager.snapshot_container_config(container)
+    assert snapshot["systemd"] is True
+    manager.recreate_container(snapshot)
+    recreated = manager.client.containers.create.call_args.kwargs
+    for key in ("command", "security_opt", "cgroupns", "tmpfs", "stop_signal", "environment"):
+        assert recreated[key] == created[key]
+
+
+def test_existing_container_requires_upgrade_for_systemd(manager):
+    controller = object.__new__(NihilController)
+    controller.manager = manager
+    controller.formatter = MagicMock()
+    manager.client.containers.get.return_value = SimpleNamespace(attrs={"Config": {"Cmd": []}})
+    assert controller._cmd_start(create_parser().parse_args(["start", "lab", "--systemd"])) == 1
+    manager.client.containers.create.assert_not_called()
+
+
+@pytest.mark.parametrize("success", [True, False])
+def test_start_waits_for_setup_and_reports_failure(manager, monkeypatch, success):
+    container = MagicMock()
+    container.attrs = {"Config": {"Cmd": ["systemd"]}}
+    container.exec_run.side_effect = [(1, b"Failed to connect to bus"),
+                                      (0, b"") if success else (1, b"Job for nihil-boot.service failed")]
+    monkeypatch.setattr("nihil.manager.manager.time.sleep", lambda _: None)
+    manager._restore_hosts_backup = MagicMock()
+    if success:
+        assert manager.start_container(container) is True
+        manager._restore_hosts_backup.assert_called_once_with(container)
+    else:
+        with pytest.raises(ContainerStartFailed, match="nihil-boot.service failed"):
+            manager.start_container(container)
+        manager._restore_hosts_backup.assert_not_called()
+    assert container.exec_run.call_count == 2
+
+
+@pytest.mark.parametrize("compatible", [True, False])
+def test_upgrade_enables_systemd_before_removing_container(compatible):
+    controller = object.__new__(NihilController)
+    controller.formatter = MagicMock()
+    controller.config = SimpleNamespace(x11_by_default=False, wayland_by_default=False)
+    manager = controller.manager = MagicMock()
+    manager.get_container.return_value = SimpleNamespace(
+        name="lab", status="exited", image=SimpleNamespace(id="same", short_id="same"))
+    manager.snapshot_container_config.return_value = {"image": "nihil/full:test", "environment": {}}
+    manager.refresh_display_forwarding.return_value = False
+    manager._variant_for_image_tag.return_value = None
+    manager.client.images.get.return_value = SimpleNamespace(id="same", short_id="same")
+    manager.extract_container_data.return_value = {}
+    if not compatible:
+        manager.validate_systemd_support.side_effect = ContainerCreateFailed(name="lab", message="Old image")
+    assert controller._cmd_upgrade(create_parser().parse_args(["upgrade", "lab", "--systemd"])) == (0 if compatible else 1)
+    assert manager.remove_container.called is compatible
+    if compatible:
+        assert manager.recreate_container.call_args.args[0]["systemd"] is True

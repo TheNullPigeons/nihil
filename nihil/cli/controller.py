@@ -419,6 +419,9 @@ class NihilController:
         verbose_info(f"Looking for container '{container_name}'...")
         container = self.manager.get_container(container_name)
         container_existed = container is not None
+        if container_existed and getattr(args, "systemd", False) and container.attrs.get("Config", {}).get("Cmd") != ["systemd"]:
+            print(self.formatter.error(f"Enable systemd by recreating this container: nihil upgrade {container_name} --systemd"))
+            return 1
         preset_result = self._resolve_start_preset(args, container_existed, verbose)
         if isinstance(preset_result, int):
             return preset_result
@@ -642,10 +645,12 @@ class NihilController:
                 browser_ui_port=browser_ui_port if browser_ui_enabled else None,
                 browser_ui_password=browser_ui_password if browser_ui_enabled else None,
                 environment=environment,
+                systemd=getattr(args, "systemd", False),
             )
             verbose_info(f"Container '{container_name}' created.")
             verbose_info(f"Starting container '{container_name}'...")
-            self.manager.start_container(container)
+            with self._loading(f"Starting container '{container_name}'..."):
+                self.manager.start_container(container)
             if verbose:
                 print(self.formatter.success(f"Container '{container_name}' created and started successfully."))
             if not getattr(args, "no_my_resources", False) and startup_scripts is None:
@@ -1330,6 +1335,9 @@ class NihilController:
             snapshot = self.manager.snapshot_container_config(container)
             current_image_tag = snapshot["image"]
             config_changes: List[str] = []
+            if getattr(args, "systemd", False) and not snapshot.get("systemd"):
+                snapshot["systemd"] = True
+                config_changes.append("systemd: enabled")
 
             browser_ui_enabled = snapshot.get("environment", {}).get("NIHIL_BROWSER_UI") == "1"
             enable_x11, enable_wayland, _ = self._resolve_display_forwarding(
@@ -1420,6 +1428,14 @@ class NihilController:
                         f"Image '{target_image}' for '{container_name}' not found locally. "
                         f"Run 'nihil update' or 'nihil upgrade --pull' first."
                     ))
+                    errors += 1
+                    continue
+
+            if snapshot.get("systemd"):
+                try:
+                    self.manager.validate_systemd_support(target_image)
+                except Exception as e:
+                    print(self.formatter.error(str(e)))
                     errors += 1
                     continue
 

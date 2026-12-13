@@ -22,6 +22,7 @@ from nihil.features.images import (
     short_image_name as _short_image_name,
 )
 from nihil.console import NihilFormatter
+from nihil.manager.systemd import BOOTSTRAP, BOOTSTRAP_PATH, POSTGRESQL_DROPIN
 from nihil.exceptions import (
     DockerUnavailable,
     ImagePullFailed,
@@ -334,10 +335,13 @@ class NihilManager:
         browser_ui_port: Optional[int] = None,
         browser_ui_password: Optional[str] = None,
         environment: Optional[Dict[str, str]] = None,
+        systemd: bool = False,
     ):
         if image is None:
             image = self.DEFAULT_IMAGE
         self.ensure_image_exists(image)
+        if systemd:
+            self.validate_systemd_support(image)
         container_config = {
             "name": name,
             "image": image,
@@ -497,15 +501,85 @@ class NihilManager:
             # Fusionné en dernier : les variables passées par l'utilisateur (--env)
             # ont la priorité sur celles fixées automatiquement par nihil ci-dessus.
             container_config["environment"].update(environment)
+        if systemd:
+            self._configure_systemd(container_config)
         from nihil.utils.platform_info import get_image_platform
         image_platform = get_image_platform()
         if image_platform:
             container_config["platform"] = image_platform
         try:
             container = self.client.containers.create(**container_config)
+            self._prepare_systemd_container(container, container_config)
             return container
         except docker.errors.APIError as e:
             raise ContainerCreateFailed(name=name, message=f"Erreur création conteneur: {e}")
+
+    def validate_systemd_support(self, image: str) -> None:
+        """Check before creation, especially before upgrade removes the old container."""
+        version = self.client.version()
+        if version.get("Os") != "linux" or int(version["Version"].split(".")[0]) < 28:
+            raise ContainerCreateFailed(name=image, message="--systemd requires a Linux Docker Engine 28 or newer.")
+        if self.client.info().get("CgroupVersion") != "2":
+            raise ContainerCreateFailed(name=image, message="--systemd requires cgroup v2.")
+        if self.get_image_labels(image).get("org.nihil.systemd") != "1":
+            try:
+                self.client.containers.run(
+                    image, entrypoint="/bin/sh",
+                    command=["-c", "test -x /usr/lib/systemd/systemd && test -x /bin/bash && test -x /opt/nihil/runtime/entrypoint.sh"],
+                    network_mode="none", remove=True,
+                )
+            except (docker.errors.ContainerError, docker.errors.APIError) as e:
+                raise ContainerCreateFailed(name=image, message="--systemd requires systemd, bash and the Nihil runtime in the image.") from e
+
+    def _configure_systemd(self, container_config: Dict) -> None:
+        container_config["command"] = ["systemd"]
+        if self.get_image_labels(container_config["image"]).get("org.nihil.systemd") == "1":
+            container_config["entrypoint"] = ["/opt/nihil/runtime/entrypoint.sh"]
+        else:
+            container_config["entrypoint"] = ["/bin/bash", BOOTSTRAP_PATH]
+        container_config.setdefault("environment", {})["container"] = "docker"
+        security_opt = container_config.setdefault("security_opt", [])
+        if "writable-cgroups=true" not in security_opt:
+            security_opt.append("writable-cgroups=true")
+        container_config["cgroupns"] = "private"
+        tmpfs = container_config.setdefault("tmpfs", {})
+        # Docker archive uploads must reach /tmp (VPN files and startup scripts).
+        for path in ("/run", "/run/lock"):
+            tmpfs.setdefault(path, "mode=755")
+        container_config["stop_signal"] = "SIGRTMIN+3"
+
+    @staticmethod
+    def _prepare_systemd_container(container, container_config: Dict) -> None:
+        if container_config.get("command") != ["systemd"]:
+            return
+        try:
+            archive = io.BytesIO()
+            files = {}
+            if container_config.get("entrypoint") == ["/bin/bash", BOOTSTRAP_PATH]:
+                files[BOOTSTRAP_PATH.lstrip("/")] = BOOTSTRAP
+            caps = container_config.get("cap_add", [])
+            if not container_config.get("privileged") and not any(cap in caps for cap in ("SYS_ADMIN", "CAP_SYS_ADMIN")):
+                try:
+                    stream, _ = container.get_archive("/usr/lib/systemd/system/postgresql.service")
+                    b"".join(stream)
+                except docker.errors.NotFound:
+                    pass
+                else:
+                    files["etc/systemd/system/postgresql.service.d/20-nihil-container.conf"] = POSTGRESQL_DROPIN
+            if not files:
+                return
+            with tarfile.open(fileobj=archive, mode="w") as tar:
+                for path, text in files.items():
+                    content = text.encode("utf-8")
+                    info = tarfile.TarInfo(path)
+                    info.size = len(content)
+                    info.mode = 0o644
+                    tar.addfile(info, io.BytesIO(content))
+            if not container.put_archive("/", archive.getvalue()):
+                raise RuntimeError("Docker rejected the systemd bootstrap archive")
+        except Exception as e:
+            container.remove(force=True)
+            raise ContainerCreateFailed(name=container_config["name"], message=f"Could not prepare systemd: {e}") from e
 
     def _refresh_xauth(self, dest: str) -> bool:
         xauth = os.environ.get("XAUTHORITY") or str(Path.home() / ".Xauthority")
@@ -549,6 +623,16 @@ class NihilManager:
             )
         try:
             container.start()
+            if container.attrs.get("Config", {}).get("Cmd") == ["systemd"]:
+                for _ in range(20):
+                    code, output = container.exec_run(["systemctl", "start", "nihil-boot.service"])
+                    if code == 0:
+                        break
+                    if b"Failed to connect" not in output and b"Failed to open" not in output:
+                        raise ContainerStartFailed(name=container.name, message=output.decode("utf-8", errors="replace"))
+                    time.sleep(0.25)
+                else:
+                    raise ContainerStartFailed(name=container.name, message=output.decode("utf-8", errors="replace"))
             self._restore_hosts_backup(container)
             return True
         except docker.errors.APIError as e:
@@ -1033,6 +1117,13 @@ class NihilManager:
             "cap_add": host_config.get("CapAdd") or [],
             "devices": devices,
             "hostname": config.get("Hostname") or container.name,
+            "systemd": config.get("Cmd") == ["systemd"],
+            "command": config.get("Cmd"),
+            "entrypoint": config.get("Entrypoint"),
+            "stop_signal": config.get("StopSignal"),
+            "security_opt": host_config.get("SecurityOpt"),
+            "tmpfs": host_config.get("Tmpfs"),
+            "cgroupns": host_config.get("CgroupnsMode"),
         }
 
     def refresh_display_forwarding(
@@ -1149,8 +1240,15 @@ class NihilManager:
             container_config["cap_add"] = snapshot["cap_add"]
         if snapshot["devices"]:
             container_config["devices"] = snapshot["devices"]
+        for key in ("command", "entrypoint", "stop_signal", "security_opt", "tmpfs", "cgroupns"):
+            if snapshot.get(key) is not None:
+                container_config[key] = snapshot[key]
+        if snapshot.get("systemd"):
+            self.validate_systemd_support(snapshot["image"])
+            self._configure_systemd(container_config)
         try:
             container = self.client.containers.create(**container_config)
+            self._prepare_systemd_container(container, container_config)
             return container
         except docker.errors.APIError as e:
             raise ContainerCreateFailed(name=snapshot["name"], message=f"Erreur recréation conteneur: {e}")

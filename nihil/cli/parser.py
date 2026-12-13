@@ -207,6 +207,7 @@ def create_parser() -> argparse.ArgumentParser:
     start_parser.add_argument("name", help="Container name")
     start_parser.add_argument("--verbose", "-v", action="store_true", help="Show detailed startup steps and container information")
     _add_start_options(start_parser)
+    start_parser.add_argument("--systemd", action="store_true", help="Run systemd as PID 1 in a new container (requires systemd in the image and Docker 28+; no image rebuild needed).")
     start_parser.add_argument("--vpn-user", metavar="USER", default=None, help="VPN username, for configs that use auth-user-pass. Prompts for the password unless --vpn-pass is given.")
     start_parser.add_argument("--vpn-pass", metavar="PASSWORD", default=None, help="VPN password (visible in shell history and ps; prefer the prompt).")
     start_parser.add_argument(
@@ -246,6 +247,7 @@ def create_parser() -> argparse.ArgumentParser:
     upgrade_selection.add_argument("--stopped", "-s", dest="stopped", action="store_true", help="Upgrade all stopped Nihil containers without prompting (exited or created).")
     upgrade_parser.add_argument("--start", action="store_true", help="Open a shell in the container after upgrading. Only valid when upgrading one container.")
     upgrade_parser.add_argument("--image", "-i", choices=[*VARIANTS], default=None, help="Change the container's image variant to the specified one during the upgrade.")
+    upgrade_parser.add_argument("--systemd", action="store_true", help="Enable systemd as PID 1 when recreating the container; preserved on later upgrades.")
     upgrade_privilege = upgrade_parser.add_mutually_exclusive_group()
     upgrade_privilege.add_argument("--privileged", action="store_true", help="Recreate the container in privileged mode.")
     upgrade_privilege.add_argument("--standard", action="store_true", help="Recreate the container without privileged mode.")
