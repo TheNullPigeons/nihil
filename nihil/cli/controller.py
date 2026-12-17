@@ -229,7 +229,7 @@ class NihilController:
             print(f"Nihil version {__version__}")
             return 0
         if parsed_args.command == "doctor":
-            doctor = NihilDoctor(formatter=self.formatter)
+            doctor = NihilDoctor(formatter=self.formatter, manager_factory=self._configured_manager)
             if parsed_args.json:
                 return doctor.run(output="json")
             if parsed_args.report == "-":
@@ -242,8 +242,7 @@ class NihilController:
         if parsed_args.command == "image" and parsed_args.image_action != "list":
             return self._cmd_image(parsed_args)
         try:
-            self.manager = NihilManager()
-            self._configure_image_registry()
+            self._configured_manager()
         except NihilError as e:
             print(self.formatter.error(str(e)), file=sys.stderr)
             return e.exit_code
@@ -278,6 +277,11 @@ class NihilController:
         elif parsed_args.command == "completion":
             return self._cmd_completion(parsed_args)
         return 0
+
+    def _configured_manager(self) -> NihilManager:
+        self.manager = NihilManager()
+        self._configure_image_registry()
+        return self.manager
 
     def _configure_image_registry(self) -> None:
         """Point short image references to the currently active fork."""
