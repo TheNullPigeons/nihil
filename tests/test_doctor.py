@@ -373,7 +373,7 @@ def test_controller_routes_doctor_output(monkeypatch, argv, kwargs):
 
     doctor = MagicMock()
     doctor.run.return_value = 0
-    monkeypatch.setattr("nihil.cli.controller.NihilDoctor", lambda formatter: doctor)
+    monkeypatch.setattr("nihil.cli.controller.NihilDoctor", lambda **_: doctor)
     monkeypatch.setattr("nihil.cli.controller.print_compact_banner", MagicMock())
     controller = object.__new__(NihilController)
     controller.parser = create_parser()
@@ -396,3 +396,13 @@ def test_render_keeps_brackets_and_places_fix_by_width(monkeypatch, capsys, colu
     assert "[unclosed" in out
     assert ("│ Fix" in out) == fix_column
     assert ("→ nihil config --edit" in out) == (not fix_column)
+
+
+def test_image_checks_use_the_configured_manager(doctor):
+    # The CLI's factory applies the image channel; the doctor must not build its own manager.
+    configured = MagicMock()
+    doctor.manager_factory = MagicMock(return_value=configured)
+    doctor._check_image = MagicMock(return_value=[DoctorCheckResult("Image full:dev", CheckStatus.OK)])
+
+    assert doctor.run() == 0
+    doctor._check_image.assert_called_once_with(configured)
