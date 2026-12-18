@@ -33,6 +33,9 @@ EXAMPLES = """Examples:
   nihil info                           Show images and containers
   nihil start pentest --privileged     Start a privileged container
   nihil start pentest --verbose        Show detailed startup information
+  nihil start htb --vpn lab.ovpn       Start with an OpenVPN tunnel
+  nihil start htb --vpn wg0.conf       Start with a WireGuard tunnel
+  nihil start pentest --zellij         Open the shell in a zellij session
   nihil exec pentest                   Connect to a container
   nihil remove test1 test2 --force     Remove multiple containers
   nihil uninstall                      Remove default image
@@ -42,27 +45,27 @@ EXAMPLES = """Examples:
   nihil restart pentest                Restart a specific container
   nihil restart pentest defender       Restart multiple containers
   nihil upgrade pentest                Upgrade a specific container
-  nihil upgrade pentest defender        Upgrade multiple containers
+  nihil upgrade pentest defender       Upgrade multiple containers
   nihil upgrade pentest -e TOKEN=abc   Recreate a container with an extra env var
   nihil exec pentest -e DEBUG=1 -- env Run a command with an extra env var
   nihil resources install              Clone the shared nihil-resources catalog
   nihil resources update               git pull the local nihil-resources catalog
   nihil resources sync                 Fetch tools listed in catalog/resources.toml
   nihil resources status               Show local nihil-resources status
-  nihil image list                    List available and local image variants
-  nihil image status                  Show configured image sources
-  nihil image customize               Select tools for a personal image branch
+  nihil image list                     List available and local image variants
+  nihil image status                   Show configured image sources
+  nihil image customize                Select tools for a personal image branch
   nihil image customize full --git-del
-                                      Recreate the local clone and reuse its remote branch
+                                       Recreate the local clone and reuse its remote branch
   nihil image switch upstream          Use the upstream nihil-images source
   nihil image switch personal          Use the personal fork source
   nihil image channel dev              Pull upstream development images
   nihil image channel main             Return to stable upstream images
-  nihil build full                   Build the active remote source locally with Docker
-  nihil build                         Show only major Docker build steps
-  nihil build -v                      Show complete Docker build output
+  nihil build full                     Build the active remote source locally with Docker
+  nihil build                          Show only major Docker build steps
+  nihil build -v                       Show complete Docker build output
   nihil build ad --source owner/repo --ref dev
-                                      Clone a remote branch and build it locally
+                                       Clone a remote branch and build it locally
 """
 
 
