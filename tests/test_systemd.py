@@ -223,3 +223,29 @@ def test_config_default_systemd_ignores_existing_containers(start_controller):
     start_controller._cmd_start(args)
     assert args.systemd is False
     start_controller.manager.create_container.assert_not_called()
+
+
+def test_preset_create_accepts_systemd():
+    parse = create_parser().parse_args
+    assert parse(["config", "preset", "create", "lab", "--systemd"]).systemd is True
+    assert parse(["config", "preset", "create", "lab", "--no-systemd"]).systemd is False
+
+
+def test_preset_stores_and_validates_systemd(tmp_path, monkeypatch):
+    from nihil.features import config_presets
+    monkeypatch.setattr(config_presets, "PRESET_DIR", tmp_path / "presets")
+    monkeypatch.setattr(config_presets, "_LEGACY_DIRS", ())
+    config = tmp_path / "config.yml"
+    config.write_text("network:\n  default_network: host\n")
+    monkeypatch.setattr(config_presets, "CONFIG_FILE", config)
+    config_presets.create_preset("lab", options={"systemd": True})
+    assert config_presets.load_preset_options("lab")["systemd"] is True
+    with pytest.raises(ValueError):
+        config_presets.create_preset("bad", options={"systemd": "yes"})
+
+
+@pytest.mark.parametrize("argv, expected", [([], True), (["--no-systemd"], False)])
+def test_preset_systemd_yields_to_explicit_flag(argv, expected):
+    args = create_parser().parse_args(["start", "lab"] + argv)
+    NihilController._apply_preset_options(args, {"systemd": True})
+    assert args.systemd is expected

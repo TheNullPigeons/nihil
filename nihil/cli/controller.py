@@ -2044,7 +2044,7 @@ class NihilController:
             if args.preset_action == "create":
                 from nihil.features.config_presets import edit_preset_config
                 fields = (
-                    "privileged", "network", "image", "workspace", "workspace_here", "vpn", "env",
+                    "privileged", "systemd", "network", "image", "workspace", "workspace_here", "vpn", "env",
                     "disable_x11", "disable_wayland", "no_my_resources", "no_nihil_resources",
                     "browser_ui", "browser_ui_resolution", "browser_ui_port", "browser_ui_password",
                     "log", "tmux", "zellij", "no_shell",

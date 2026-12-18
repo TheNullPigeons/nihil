@@ -44,6 +44,7 @@ _CONFIG_INFO = {
 
 _CONTAINER_INFO = {
     "privileged": ("Override the default Docker privileged setting for this preset.", "true | false | default"),
+    "systemd": ("Run systemd as PID 1 in the new container (Docker 28+, cgroup v2).", "true | false | default"),
     "network": ("Docker network or network mode used when creating the container.", "host | docker | nat | disabled | existing network name | default"),
     "image": ("Image variant used for the container.", "full | ad | web | defender | mobile | local image tag | default"),
     "workspace": ("Host directory mounted at /workspace.", "path | default"),
@@ -83,11 +84,12 @@ _STRING_OR_NULL = {
     "image_sources.personal_repo", "image_sources.personal_branch",
 }
 _BOOLEAN_CONTAINER_FIELDS = {
-    "privileged", "workspace_here", "disable_x11", "disable_wayland", "no_my_resources",
+    "privileged", "systemd", "workspace_here", "disable_x11", "disable_wayland", "no_my_resources",
     "no_nihil_resources", "browser_ui", "log", "tmux", "zellij", "no_shell",
 }
 _CONTAINER_LABELS = {
     "privileged": "--privileged",
+    "systemd": "--systemd",
     "network": "--network",
     "image": "--image",
     "workspace": "--workspace",
@@ -247,6 +249,7 @@ class PresetConfigEditor(App[tuple[dict, dict] | None]):
         if scope == "container" and value is None:
             defaults = {
                 "privileged": "default",
+                "systemd": "default",
                 "network": "default",
                 "image": "choose at start",
                 "workspace": "default",
