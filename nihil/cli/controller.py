@@ -4,6 +4,7 @@
 
 import getpass
 import os
+import re
 import secrets
 import shlex
 import subprocess
@@ -934,7 +935,9 @@ class NihilController:
         table.add_row("Wayland", wayland_display)
         table.add_row("Browser UI", browser_ui_display)
         for i, (k, v) in enumerate(sorted(custom_env.items())):
-            table.add_row("Env" if i == 0 else "", f"{k}={v}")
+            # The recap is often on screen or recorded: never print what looks like a secret.
+            shown = "***" if re.search(r"PASS|SECRET|TOKEN|KEY|PWD|CRED|AUTH|COOKIE", k, re.I) else v
+            table.add_row("Env" if i == 0 else "", f"{k}={shown}")
         if browser_ui_flag:
             if browser_ui_session:
                 table.add_row("Session (browser)", f"[green]{browser_ui_session}[/]")

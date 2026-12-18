@@ -413,3 +413,24 @@ def test_running_vpn_sessions_include_wireguard_tunnels():
     assert manager.running_vpn_sessions() == [("wg-box", "k1"), ("session-box", "k2")]
     sha_calls = [c.args[0] for c in containers[0].exec_run.call_args_list if c.args[0][0] == "sha256sum"]
     assert sha_calls == [["sha256sum", "/opt/nihil/vpn/wg0.conf"]]
+
+
+def test_container_recap_masks_secret_env_values(capsys):
+    ctrl = object.__new__(NihilController)
+    ctrl.manager = MagicMock()
+    ctrl.manager.short_image_name.return_value = "full:dev"
+    ctrl.manager.get_version_label.return_value = None
+    ctrl.config = MagicMock()
+    ctrl.formatter = MagicMock()
+    container = MagicMock()
+    container.name, container.short_id = "box", "abc"
+    container.image.tags = ["full:dev"]
+    env = ["TARGET=10.0.0.5", "API_TOKEN=tok123", "DB_PASSWORD=hunter2", "aws_secret_access_key=xyz"]
+    container.attrs = {"HostConfig": {"NetworkMode": "bridge"}, "Mounts": [], "Config": {"Env": env}}
+
+    ctrl._print_container_info(container, SimpleNamespace(vpn=None))
+
+    out = capsys.readouterr().out
+    assert "TARGET=10.0.0.5" in out
+    assert "API_TOKEN=***" in out and "DB_PASSWORD=***" in out and "aws_secret_access_key=***" in out
+    assert not any(secret in out for secret in ("tok123", "hunter2", "xyz"))
