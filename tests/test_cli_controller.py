@@ -153,6 +153,21 @@ class TestExecEnv:
             container, ["env"], environment={"A": "1", "HOST_VAR": "from-host"}
         )
 
+    @pytest.mark.parametrize("shell,expected", [
+        ("zsh", "zsh"), ("zellij", "zellij attach --create nihil options --default-shell zsh"),
+    ])
+    def test_exec_without_command_opens_configured_shell(self, shell, expected):
+        from nihil.cli.controller import NihilController
+        controller = object.__new__(NihilController)
+        controller.formatter = MagicMock()
+        controller.manager = MagicMock()
+        controller.config = SimpleNamespace(default_shell=shell)
+        container = SimpleNamespace(status="running")
+        controller.manager.get_container.return_value = container
+
+        assert controller._cmd_exec(SimpleNamespace(name="c1", exec_command=[], env=None)) == 0
+        controller.manager.exec_in_container.assert_called_once_with(container, expected, environment={})
+
     def test_exec_rejects_invalid_env(self):
         from nihil.cli.controller import NihilController
         controller = object.__new__(NihilController)

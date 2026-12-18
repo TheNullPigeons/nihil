@@ -1163,7 +1163,7 @@ class NihilController:
         environment = self._parse_env_args(getattr(args, "env", None))
         if environment is None:
             return 1
-        command = args.exec_command or ["zsh"]
+        command = args.exec_command or self._start_shell_command(args)
         self.manager.exec_in_container(container, command, environment=environment)
         return 0
 
