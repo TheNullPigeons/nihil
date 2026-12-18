@@ -13,7 +13,7 @@ dependencies = [
 ]
 
 authors = [{ name = "0xbbuddha" }, { name = "Goultarde" }]
-license = "MIT"
+license = "GPL-3.0-or-later"
 
 [project.optional-dependencies]
 dev = [

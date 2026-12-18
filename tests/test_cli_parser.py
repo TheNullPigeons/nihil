@@ -75,6 +75,15 @@ class TestCreateParser:
         assert args.name == "box"
         assert args.tmux is True
 
+    def test_parse_start_zellij(self):
+        args = create_parser().parse_args(["start", "box", "--zellij"])
+        assert args.zellij is True
+        assert args.tmux is None
+
+    def test_tmux_and_zellij_are_exclusive(self):
+        with pytest.raises(SystemExit):
+            create_parser().parse_args(["start", "box", "--tmux", "--zellij"])
+
     def test_parse_start_disable_display(self):
         parser = create_parser()
         args = parser.parse_args(["start", "box", "--disable-x11", "--disable-wayland"])
@@ -96,6 +105,25 @@ class TestCreateParser:
         assert args.command == "start"
         assert args.name == "box"
         assert args.vpn == "~/vpn/client.ovpn"
+
+    def test_examples_are_out_of_help(self, capsys):
+        parser = create_parser()
+        assert "nihil start pentest" not in parser.format_help()
+        with pytest.raises(SystemExit) as exit_info:
+            parser.parse_args(["--examples"])
+        assert exit_info.value.code == 0
+        assert "nihil start pentest --privileged" in capsys.readouterr().out
+
+    def test_examples_parse_and_stay_aligned(self):
+        from nihil.cli.parser import EXAMPLES
+        parser = create_parser()
+        for line in EXAMPLES.splitlines()[1:]:
+            if not line.startswith("  nihil ") or "  " not in line[2:]:
+                continue  # long command, description on the next line
+            assert line[38] == " " and line[39] != " ", line
+            command = line[2:39].split()
+            if command[1] == "start":
+                parser.parse_args(command[1:])
 
     def test_parse_stop(self):
         parser = create_parser()

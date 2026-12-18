@@ -27,6 +27,57 @@ class _ExplicitValueAction(argparse.Action):
         setattr(namespace, f"{self.dest}_explicit", True)
 
 
+EXAMPLES = """Examples:
+  nihil --version                      Display version
+  nihil --help                         Display this help
+  nihil info                           Show images and containers
+  nihil start pentest --privileged     Start a privileged container
+  nihil start pentest --verbose        Show detailed startup information
+  nihil start htb --vpn lab.ovpn       Start with an OpenVPN tunnel
+  nihil start htb --vpn wg0.conf       Start with a WireGuard tunnel
+  nihil start pentest --zellij         Open the shell in a zellij session
+  nihil exec pentest                   Connect to a container
+  nihil remove test1 test2 --force     Remove multiple containers
+  nihil uninstall                      Remove default image
+  nihil update                         Update all installed images
+  nihil update ad                      Update the ad image only
+  nihil upgrade                        Upgrade all nihil containers (interactive)
+  nihil restart pentest                Restart a specific container
+  nihil restart pentest defender       Restart multiple containers
+  nihil upgrade pentest                Upgrade a specific container
+  nihil upgrade pentest defender       Upgrade multiple containers
+  nihil upgrade pentest -e TOKEN=abc   Recreate a container with an extra env var
+  nihil exec pentest -e DEBUG=1 -- env Run a command with an extra env var
+  nihil resources install              Clone the shared nihil-resources catalog
+  nihil resources update               git pull the local nihil-resources catalog
+  nihil resources sync                 Fetch tools listed in catalog/resources.toml
+  nihil resources status               Show local nihil-resources status
+  nihil image list                     List available and local image variants
+  nihil image status                   Show configured image sources
+  nihil image customize                Select tools for a personal image branch
+  nihil image customize full --git-del
+                                       Recreate the local clone and reuse its remote branch
+  nihil image switch upstream          Use the upstream nihil-images source
+  nihil image switch personal          Use the personal fork source
+  nihil image channel dev              Pull upstream development images
+  nihil image channel main             Return to stable upstream images
+  nihil build full                     Build the active remote source locally with Docker
+  nihil build                          Show only major Docker build steps
+  nihil build -v                       Show complete Docker build output
+  nihil build ad --source owner/repo --ref dev
+                                       Clone a remote branch and build it locally
+"""
+
+
+class _ExamplesAction(argparse.Action):
+    def __init__(self, option_strings, dest, **kwargs):
+        super().__init__(option_strings, dest, nargs=0, default=argparse.SUPPRESS, **kwargs)
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        print(EXAMPLES, end="")
+        parser.exit()
+
+
 def _add_start_options(parser: argparse.ArgumentParser) -> None:
     privilege = parser.add_mutually_exclusive_group()
     privilege.add_argument("--privileged", dest="privileged", action="store_true", default=None, help="Privileged mode")
@@ -41,7 +92,7 @@ def _add_start_options(parser: argparse.ArgumentParser) -> None:
     scripts.add_argument("--script", action="store_true", help="Choose startup scripts interactively.")
     scripts.add_argument("--startup-script", action="append", default=None, metavar="NAME", help="Run this startup script (repeatable; use for non-interactive selection).")
     vpn = parser.add_mutually_exclusive_group()
-    vpn.add_argument("--vpn", nargs="?", const=True, metavar="FILE", default=None, help="Start the container with OpenVPN. With FILE, use that .ovpn file; without FILE, use ~/.nihil/vpn/client.ovpn or the only .ovpn in ~/.nihil/vpn.")
+    vpn.add_argument("--vpn", nargs="?", const=True, metavar="FILE", default=None, help="Start the container with a VPN: OpenVPN for a .ovpn file, WireGuard for a .conf file. Without FILE, use ~/.nihil/vpn/client.ovpn or the only config in ~/.nihil/vpn.")
     vpn.add_argument("--no-vpn", dest="vpn", action="store_false", help="Disable VPN")
     parser.add_argument("--env", "-e", action="append", metavar="KEY[=VALUE]", default=None, help="Set an environment variable in the container (repeatable). Without VALUE, forwards the value from the host environment.")
     x11 = parser.add_mutually_exclusive_group()
@@ -68,6 +119,7 @@ def _add_start_options(parser: argparse.ArgumentParser) -> None:
     logging.add_argument("--no-log", dest="log", action="store_false", help="Disable shell logging")
     tmux = parser.add_mutually_exclusive_group()
     tmux.add_argument("--tmux", dest="tmux", action="store_true", default=None, help="Open the container shell in tmux for this session.")
+    tmux.add_argument("--zellij", dest="zellij", action="store_true", default=None, help="Open the container shell in zellij for this session.")
     tmux.add_argument("--no-tmux", dest="tmux", action="store_false", help="Do not use tmux.")
     shell = parser.add_mutually_exclusive_group()
     shell.add_argument("--no-shell", dest="no_shell", action="store_true", default=None, help="Don't open shell after starting")
@@ -79,47 +131,10 @@ def create_parser() -> argparse.ArgumentParser:
         prog="nihil",
         description="Nihil - by 0xbbuddha and Goultarde",
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""
-Examples:
-  nihil --version                      Display version
-  nihil --help                         Display this help
-  nihil info                           Show images and containers
-  nihil start pentest --privileged     Start a privileged container
-  nihil start pentest --verbose        Show detailed startup information
-  nihil exec pentest                   Connect to a container
-  nihil remove test1 test2 --force     Remove multiple containers
-  nihil uninstall                      Remove default image
-  nihil update                         Update all installed images
-  nihil update ad                      Update the ad image only
-  nihil upgrade                        Upgrade all nihil containers (interactive)
-  nihil restart pentest                Restart a specific container
-  nihil restart pentest defender       Restart multiple containers
-  nihil upgrade pentest                Upgrade a specific container
-  nihil upgrade pentest defender        Upgrade multiple containers
-  nihil upgrade pentest -e TOKEN=abc   Recreate a container with an extra env var
-  nihil exec pentest -e DEBUG=1 -- env Run a command with an extra env var
-  nihil resources install              Clone the shared nihil-resources catalog
-  nihil resources update               git pull the local nihil-resources catalog
-  nihil resources sync                 Fetch tools listed in catalog/resources.toml
-  nihil resources status               Show local nihil-resources status
-  nihil image list                    List available and local image variants
-  nihil image status                  Show configured image sources
-  nihil image customize               Select tools for a personal image branch
-  nihil image customize full --git-del
-                                      Recreate the local clone and reuse its remote branch
-  nihil image switch upstream          Use the upstream nihil-images source
-  nihil image switch personal          Use the personal fork source
-  nihil image channel dev              Pull upstream development images
-  nihil image channel main             Return to stable upstream images
-  nihil build full                   Build the active remote source locally with Docker
-  nihil build                         Show only major Docker build steps
-  nihil build -v                      Show complete Docker build output
-  nihil build ad --source owner/repo --ref dev
-                                      Clone a remote branch and build it locally
-
-        """
+        epilog="Run 'nihil --examples' for usage examples.",
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    parser.add_argument("--examples", action=_ExamplesAction, help="Show usage examples and exit")
     subparsers = parser.add_subparsers(dest="command", help="Available commands", metavar="COMMAND")
 
     info_parser = subparsers.add_parser("info", help="Display information about images and containers", allow_abbrev=False)
@@ -196,6 +211,7 @@ Examples:
     start_parser.add_argument("name", help="Container name")
     start_parser.add_argument("--verbose", "-v", action="store_true", help="Show detailed startup steps and container information")
     _add_start_options(start_parser)
+    start_parser.add_argument("--systemd", action="store_true", help="Run systemd as PID 1 in a new container (requires systemd in the image and Docker 28+; no image rebuild needed).")
     start_parser.add_argument("--vpn-user", metavar="USER", default=None, help="VPN username, for configs that use auth-user-pass. Prompts for the password unless --vpn-pass is given.")
     start_parser.add_argument("--vpn-pass", metavar="PASSWORD", default=None, help="VPN password (visible in shell history and ps; prefer the prompt).")
     start_parser.add_argument(
@@ -213,7 +229,7 @@ Examples:
     remove_parser = subparsers.add_parser("remove", help="Remove one or more containers")
     remove_parser.add_argument("names", nargs="*", help="Container name(s)")
     remove_parser.add_argument("--force", "-f", action="store_true", help="Force removal")
-    remove_parser.add_argument("--wipe", action="store_true", help="Also permanently delete each container's /workspace directory on the host (asks for confirmation unless --force is also set)")
+    remove_parser.add_argument("--wipe", action="store_true", help="Also permanently delete each container's workspace in ~/.nihil/workspaces (asks for confirmation unless --force is also set). Workspaces mounted with --workspace or --workspace-here are never deleted.")
 
     install_parser = subparsers.add_parser("install", help="Install or update nihil images")
     install_parser.add_argument("image", nargs="?", default=None, metavar="VARIANT", help="Image variant to install (full|ad|web|defender|mobile). If not specified, prompted to select.")
@@ -230,9 +246,12 @@ Examples:
     upgrade_parser.add_argument("names", nargs="*", help="Container name(s) to upgrade. If not specified, prompted to select.")
     upgrade_parser.add_argument("--force", "-f", action="store_true", help="Force upgrade/recreation even if image is already up to date")
     upgrade_parser.add_argument("--pull", "-p", action="store_true", help="Pull the latest image from the registry before recreating (default: use the existing local image)")
-    upgrade_parser.add_argument("--all", action="store_true", help="Upgrade all Nihil containers without prompting.")
+    upgrade_selection = upgrade_parser.add_mutually_exclusive_group()
+    upgrade_selection.add_argument("--all", action="store_true", help="Upgrade all Nihil containers without prompting.")
+    upgrade_selection.add_argument("--stopped", "-s", dest="stopped", action="store_true", help="Upgrade all stopped Nihil containers without prompting (exited or created).")
     upgrade_parser.add_argument("--start", action="store_true", help="Open a shell in the container after upgrading. Only valid when upgrading one container.")
     upgrade_parser.add_argument("--image", "-i", choices=[*VARIANTS], default=None, help="Change the container's image variant to the specified one during the upgrade.")
+    upgrade_parser.add_argument("--systemd", action="store_true", help="Enable systemd as PID 1 when recreating the container; preserved on later upgrades.")
     upgrade_privilege = upgrade_parser.add_mutually_exclusive_group()
     upgrade_privilege.add_argument("--privileged", action="store_true", help="Recreate the container in privileged mode.")
     upgrade_privilege.add_argument("--standard", action="store_true", help="Recreate the container without privileged mode.")

@@ -22,6 +22,7 @@ from nihil.features.images import (
     short_image_name as _short_image_name,
 )
 from nihil.console import NihilFormatter
+from nihil.manager.systemd import BOOTSTRAP, BOOTSTRAP_PATH, POSTGRESQL_DROPIN
 from nihil.exceptions import (
     DockerUnavailable,
     ImagePullFailed,
@@ -34,6 +35,44 @@ from nihil.exceptions import (
 
 
 VPN_AUTH_PATH = "/tmp/nihil_vpn_auth"
+OPENVPN_CONFIG = "/opt/nihil/vpn/client.ovpn"
+# wg-quick names the interface after the file: this one comes up as wg0.
+WIREGUARD_CONFIG = "/opt/nihil/vpn/wg0.conf"
+
+
+def is_wireguard_config(path: str) -> bool:
+    """WireGuard configs are .conf files; anything else is handed to OpenVPN."""
+    return str(path).lower().endswith(".conf")
+
+
+# wg-quick hands DNS= to resolvconf, which cannot manage Docker's bind-mounted
+# /etc/resolv.conf and makes wg-quick tear the tunnel down. So DNS= is stripped
+# and applied here, with a backup restored by WIREGUARD_DOWN. Arg: config path.
+WIREGUARD_UP = r"""
+src="$1"; iface=$(basename "$src" .conf); dir=/tmp/nihil-wg
+mkdir -p -m 700 "$dir"
+grep -viE '^[[:space:]]*DNS[[:space:]]*=' "$src" > "$dir/$iface.conf" || exit 1
+chmod 600 "$dir/$iface.conf"
+wg-quick up "$dir/$iface.conf" || exit 1
+dns=$(sed -nE 's/^[[:space:]]*DNS[[:space:]]*=[[:space:]]*//Ip' "$src" | tr ',' ' ')
+[ -n "$dns" ] || exit 0
+[ -f /etc/resolv.conf.nihil-vpn ] || cp /etc/resolv.conf /etc/resolv.conf.nihil-vpn
+search=""
+for x in $dns; do
+    case "$x" in *:*) echo "nameserver $x" ;; *[!0-9.]*) search="$search $x" ;; *) echo "nameserver $x" ;; esac
+done > /tmp/nihil-wg/resolv.conf
+if [ -n "$search" ]; then echo "search$search" >> /tmp/nihil-wg/resolv.conf; fi
+cat /tmp/nihil-wg/resolv.conf > /etc/resolv.conf
+"""
+
+WIREGUARD_DOWN = r"""
+iface=$(basename "$1" .conf)
+ip link show "$iface" >/dev/null 2>&1 && wg-quick down "/tmp/nihil-wg/$iface.conf"
+if [ -f /etc/resolv.conf.nihil-vpn ]; then
+    cat /etc/resolv.conf.nihil-vpn > /etc/resolv.conf && rm -f /etc/resolv.conf.nihil-vpn
+fi
+true
+"""
 
 
 class NihilManager:
@@ -334,10 +373,13 @@ class NihilManager:
         browser_ui_port: Optional[int] = None,
         browser_ui_password: Optional[str] = None,
         environment: Optional[Dict[str, str]] = None,
+        systemd: bool = False,
     ):
         if image is None:
             image = self.DEFAULT_IMAGE
         self.ensure_image_exists(image)
+        if systemd:
+            self.validate_systemd_support(image)
         container_config = {
             "name": name,
             "image": image,
@@ -385,9 +427,13 @@ class NihilManager:
                 )
             if "volumes" not in container_config:
                 container_config["volumes"] = {}
-            container_config["volumes"][str(vpn_file)] = {"bind": "/opt/nihil/vpn/client.ovpn", "mode": "ro"}
+            wireguard = is_wireguard_config(vpn_file.name)
+            target = WIREGUARD_CONFIG if wireguard else OPENVPN_CONFIG
+            container_config["volumes"][str(vpn_file)] = {"bind": target, "mode": "ro"}
             container_config["environment"] = self._env_as_dict(container_config.get("environment"))
             container_config["environment"]["NIHIL_VPN"] = "managed"
+            if wireguard:
+                container_config["environment"]["NIHIL_VPN_TYPE"] = "wireguard"
         if enable_x11:
             from nihil.utils.platform_info import get_host_os, HostOS
             _host_os = get_host_os()
@@ -458,6 +504,8 @@ class NihilManager:
         if vpn and vpn_config_path:
             container_config["cap_add"] = ["NET_ADMIN"]
             container_config["devices"] = ["/dev/net/tun"]
+            # wg-quick sets this for full-tunnel configs, but /proc/sys is read-only in a container.
+            container_config["sysctls"] = {"net.ipv4.conf.all.src_valid_mark": "1"}
         if browser_ui:
             if browser_ui_port is None:
                 used_ports = self.get_used_browser_ui_ports()
@@ -497,15 +545,85 @@ class NihilManager:
             # Fusionné en dernier : les variables passées par l'utilisateur (--env)
             # ont la priorité sur celles fixées automatiquement par nihil ci-dessus.
             container_config["environment"].update(environment)
+        if systemd:
+            self._configure_systemd(container_config)
         from nihil.utils.platform_info import get_image_platform
         image_platform = get_image_platform()
         if image_platform:
             container_config["platform"] = image_platform
         try:
             container = self.client.containers.create(**container_config)
+            self._prepare_systemd_container(container, container_config)
             return container
         except docker.errors.APIError as e:
             raise ContainerCreateFailed(name=name, message=f"Erreur création conteneur: {e}")
+
+    def validate_systemd_support(self, image: str) -> None:
+        """Check before creation, especially before upgrade removes the old container."""
+        version = self.client.version()
+        if version.get("Os") != "linux" or int(version["Version"].split(".")[0]) < 28:
+            raise ContainerCreateFailed(name=image, message="--systemd requires a Linux Docker Engine 28 or newer.")
+        if self.client.info().get("CgroupVersion") != "2":
+            raise ContainerCreateFailed(name=image, message="--systemd requires cgroup v2.")
+        if self.get_image_labels(image).get("org.nihil.systemd") != "1":
+            try:
+                self.client.containers.run(
+                    image, entrypoint="/bin/sh",
+                    command=["-c", "test -x /usr/lib/systemd/systemd && test -x /bin/bash && test -x /opt/nihil/runtime/entrypoint.sh"],
+                    network_mode="none", remove=True,
+                )
+            except (docker.errors.ContainerError, docker.errors.APIError) as e:
+                raise ContainerCreateFailed(name=image, message="--systemd requires systemd, bash and the Nihil runtime in the image.") from e
+
+    def _configure_systemd(self, container_config: Dict) -> None:
+        container_config["command"] = ["systemd"]
+        if self.get_image_labels(container_config["image"]).get("org.nihil.systemd") == "1":
+            container_config["entrypoint"] = ["/opt/nihil/runtime/entrypoint.sh"]
+        else:
+            container_config["entrypoint"] = ["/bin/bash", BOOTSTRAP_PATH]
+        container_config.setdefault("environment", {})["container"] = "docker"
+        security_opt = container_config.setdefault("security_opt", [])
+        if "writable-cgroups=true" not in security_opt:
+            security_opt.append("writable-cgroups=true")
+        container_config["cgroupns"] = "private"
+        tmpfs = container_config.setdefault("tmpfs", {})
+        # Docker archive uploads must reach /tmp (VPN files and startup scripts).
+        for path in ("/run", "/run/lock"):
+            tmpfs.setdefault(path, "mode=755")
+        container_config["stop_signal"] = "SIGRTMIN+3"
+
+    @staticmethod
+    def _prepare_systemd_container(container, container_config: Dict) -> None:
+        if container_config.get("command") != ["systemd"]:
+            return
+        try:
+            archive = io.BytesIO()
+            files = {}
+            if container_config.get("entrypoint") == ["/bin/bash", BOOTSTRAP_PATH]:
+                files[BOOTSTRAP_PATH.lstrip("/")] = BOOTSTRAP
+            caps = container_config.get("cap_add", [])
+            if not container_config.get("privileged") and not any(cap in caps for cap in ("SYS_ADMIN", "CAP_SYS_ADMIN")):
+                try:
+                    stream, _ = container.get_archive("/usr/lib/systemd/system/postgresql.service")
+                    b"".join(stream)
+                except docker.errors.NotFound:
+                    pass
+                else:
+                    files["etc/systemd/system/postgresql.service.d/20-nihil-container.conf"] = POSTGRESQL_DROPIN
+            if not files:
+                return
+            with tarfile.open(fileobj=archive, mode="w") as tar:
+                for path, text in files.items():
+                    content = text.encode("utf-8")
+                    info = tarfile.TarInfo(path)
+                    info.size = len(content)
+                    info.mode = 0o644
+                    tar.addfile(info, io.BytesIO(content))
+            if not container.put_archive("/", archive.getvalue()):
+                raise RuntimeError("Docker rejected the systemd bootstrap archive")
+        except Exception as e:
+            container.remove(force=True)
+            raise ContainerCreateFailed(name=container_config["name"], message=f"Could not prepare systemd: {e}") from e
 
     def _refresh_xauth(self, dest: str) -> bool:
         xauth = os.environ.get("XAUTHORITY") or str(Path.home() / ".Xauthority")
@@ -549,15 +667,25 @@ class NihilManager:
             )
         try:
             container.start()
+            if container.attrs.get("Config", {}).get("Cmd") == ["systemd"]:
+                for _ in range(20):
+                    code, output = container.exec_run(["systemctl", "start", "nihil-boot.service"])
+                    if code == 0:
+                        break
+                    if b"Failed to connect" not in output and b"Failed to open" not in output:
+                        raise ContainerStartFailed(name=container.name, message=output.decode("utf-8", errors="replace"))
+                    time.sleep(0.25)
+                else:
+                    raise ContainerStartFailed(name=container.name, message=output.decode("utf-8", errors="replace"))
             self._restore_hosts_backup(container)
             return True
         except docker.errors.APIError as e:
             raise ContainerStartFailed(name=getattr(container, "name", "<unknown>"), message=f"Erreur start: {e}")
 
-    def stop_container(self, container) -> bool:
+    def stop_container(self, container, timeout: int = 10) -> bool:
         self._backup_hosts(container)
         try:
-            container.stop()
+            container.stop(timeout=timeout)
             return True
         except docker.errors.APIError as e:
             raise ContainerStopFailed(name=getattr(container, "name", "<unknown>"), message=f"Erreur stop: {e}")
@@ -725,17 +853,33 @@ class NihilManager:
         except Exception:
             return False
 
-    def start_vpn(self, container, config_path: str = "/opt/nihil/vpn/client.ovpn",
+    def stop_vpn(self, container) -> None:
+        """Bring down every tunnel nihil may have started, so only one VPN runs at a time."""
+        container.exec_run(["killall", "openvpn"])
+        for config in (WIREGUARD_CONFIG, "/tmp/nihil_vpn.conf"):
+            container.exec_run(["sh", "-c", WIREGUARD_DOWN, "sh", config])
+
+    def managed_vpn_config(self, container) -> str:
+        """Path of the VPN config nihil mounted when the container was created."""
+        env = container.attrs.get("Config", {}).get("Env") or []
+        return WIREGUARD_CONFIG if "NIHIL_VPN_TYPE=wireguard" in env else OPENVPN_CONFIG
+
+    def start_vpn(self, container, config_path: str = OPENVPN_CONFIG,
                   auth: Optional[Tuple[str, str]] = None) -> bool:
-        """Start OpenVPN inside the container and wait for the tunnel.
+        """Start the VPN inside the container and wait for the tunnel.
 
         auth is a (user, password) pair passed to OpenVPN with --auth-user-pass.
         """
         env = container.attrs.get("Config", {}).get("Env") or []
         # Legacy entrypoints still own startup, even when their setup is slow.
-        if "NIHIL_VPN=1" in env and config_path == "/opt/nihil/vpn/client.ovpn":
+        if "NIHIL_VPN=1" in env and config_path == OPENVPN_CONFIG:
             return self.wait_for_vpn(container)
         container.exec_run(["mkdir", "-p", "/var/log/nihil"])
+        if is_wireguard_config(config_path):
+            exit_code, _ = container.exec_run(
+                ["sh", "-c", "{" + WIREGUARD_UP + "} >>/var/log/nihil/vpn.log 2>&1", "sh", config_path])
+            # wg-quick is synchronous: a failure is final, no point waiting.
+            return exit_code == 0 and self.wait_for_vpn(container, interface=Path(config_path).stem)
         command = ["openvpn", "--log-append", "/var/log/nihil/vpn.log", "--config", config_path]
         if auth:
             user, password = auth
@@ -748,20 +892,22 @@ class NihilManager:
             container.put_archive("/tmp", buf.getvalue())
             command += ["--auth-user-pass", VPN_AUTH_PATH]
         container.exec_run(command, detach=True)
-        return self.wait_for_vpn(container)
+        return self.wait_for_vpn(container, process="openvpn")
 
     def _running_vpn_config(self, container) -> Optional[str]:
-        """Return the --config path of the OpenVPN process running in the container, if any."""
+        """Return the config path of the VPN running in the container (OpenVPN or WireGuard), if any."""
         try:
             exit_code, output = container.exec_run(["pgrep", "-a", "-x", "openvpn"])
+            if exit_code == 0 and output:
+                for line in output.decode("utf-8", errors="replace").splitlines():
+                    args = line.split()
+                    if "--config" in args[:-1]:
+                        return args[args.index("--config") + 1]
+            for config in (WIREGUARD_CONFIG, "/tmp/nihil_vpn.conf"):
+                if container.exec_run(["ip", "link", "show", Path(config).stem])[0] == 0:
+                    return config
         except Exception:
             return None
-        if exit_code != 0 or not output:
-            return None
-        for line in output.decode("utf-8", errors="replace").splitlines():
-            args = line.split()
-            if "--config" in args[:-1]:
-                return args[args.index("--config") + 1]
         return None
 
     def _container_file_digest(self, container, path: str) -> Optional[str]:
@@ -800,20 +946,36 @@ class NihilManager:
                 sessions.append((container.name, digest))
         return sessions
 
-    def wait_for_vpn(self, container, timeout: int = 30) -> bool:
-        """Wait for tun0 to come up inside the container."""
+    def wait_for_vpn(self, container, timeout: int = 30, interface: Optional[str] = None,
+                     process: Optional[str] = None) -> bool:
+        """Wait for the VPN interface (tun0, or the managed WireGuard one) to come up.
+
+        With process, give up as soon as that process is gone (bad credentials, bad config).
+        """
+        if interface is None:
+            config = self.managed_vpn_config(container)
+            interface = Path(config).stem if is_wireguard_config(config) else "tun0"
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             try:
                 exit_code, _ = container.exec_run(
-                    ["sh", "-c", "ip link show tun0 2>/dev/null | grep -q UP"]
+                    ["sh", "-c", 'ip link show "$1" 2>/dev/null | grep -q UP', "sh", interface]
                 )
                 if exit_code == 0:
                     return True
+                if process and container.exec_run(["pgrep", "-x", process])[0] != 0:
+                    return False
             except Exception:
                 pass
             time.sleep(1)
         return False
+
+    def vpn_log_tail(self, container, lines: int = 5) -> str:
+        try:
+            exit_code, output = container.exec_run(["tail", "-n", str(lines), "/var/log/nihil/vpn.log"])
+        except Exception:
+            return ""
+        return output.decode("utf-8", errors="replace").strip() if exit_code == 0 and output else ""
 
     def run_user_setup_script(self, container) -> Optional[str]:
         """Exécute /opt/my-resources/setup/load_user_setup.sh dans le container.
@@ -1033,6 +1195,14 @@ class NihilManager:
             "cap_add": host_config.get("CapAdd") or [],
             "devices": devices,
             "hostname": config.get("Hostname") or container.name,
+            "systemd": config.get("Cmd") == ["systemd"],
+            "command": config.get("Cmd"),
+            "entrypoint": config.get("Entrypoint"),
+            "stop_signal": config.get("StopSignal"),
+            "security_opt": host_config.get("SecurityOpt"),
+            "tmpfs": host_config.get("Tmpfs"),
+            "cgroupns": host_config.get("CgroupnsMode"),
+            "sysctls": host_config.get("Sysctls"),
         }
 
     def refresh_display_forwarding(
@@ -1149,8 +1319,15 @@ class NihilManager:
             container_config["cap_add"] = snapshot["cap_add"]
         if snapshot["devices"]:
             container_config["devices"] = snapshot["devices"]
+        for key in ("command", "entrypoint", "stop_signal", "security_opt", "tmpfs", "cgroupns", "sysctls"):
+            if snapshot.get(key) is not None:
+                container_config[key] = snapshot[key]
+        if snapshot.get("systemd"):
+            self.validate_systemd_support(snapshot["image"])
+            self._configure_systemd(container_config)
         try:
             container = self.client.containers.create(**container_config)
+            self._prepare_systemd_container(container, container_config)
             return container
         except docker.errors.APIError as e:
             raise ContainerCreateFailed(name=snapshot["name"], message=f"Erreur recréation conteneur: {e}")

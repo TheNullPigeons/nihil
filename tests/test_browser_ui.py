@@ -40,6 +40,13 @@ class TestBrowserUIPasswords:
         assert not temp_passwords_file.exists()
         assert browser_ui.load_password("any") is None
 
+    def test_password_file_is_private_even_if_it_was_not(self, temp_passwords_file):
+        temp_passwords_file.write_text("{}")
+        temp_passwords_file.chmod(0o644)
+        browser_ui.save_password("c1", "p1")
+        assert temp_passwords_file.stat().st_mode & 0o777 == 0o600
+        assert not temp_passwords_file.with_name(temp_passwords_file.name + ".tmp").exists()
+
     def test_clear_password_removes_entry(self, temp_passwords_file):
         browser_ui.save_password("c1", "p1")
         browser_ui.clear_password("c1")

@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Callable, Dict, List, Optional
 
 import docker
 import yaml
@@ -59,8 +59,12 @@ class DoctorCheckResult:
 
 
 class NihilDoctor:
-    def __init__(self, formatter: Optional[NihilFormatter] = None):
+    def __init__(self, formatter: Optional[NihilFormatter] = None,
+                 manager_factory: Optional[Callable[[], NihilManager]] = None):
         self.formatter = formatter or NihilFormatter()
+        # The CLI passes a factory that applies the image channel/source, so the image
+        # checks look for the same tags as every other command.
+        self.manager_factory = manager_factory
         # Identifying values seen during the checks, masked in --report: value -> placeholder.
         self._sensitive: Dict[str, str] = {}
 
@@ -101,7 +105,7 @@ class NihilDoctor:
         docker_results: List[DoctorCheckResult] = []
         container_results: List[DoctorCheckResult] = []
         try:
-            manager = NihilManager()
+            manager = (self.manager_factory or NihilManager)()
             docker_results.append(DoctorCheckResult("Docker daemon accessible", CheckStatus.OK))
             docker_results.extend(self._check_docker_engine(manager))
             docker_results.extend(self._check_docker_host(manager))
@@ -352,7 +356,7 @@ class NihilDoctor:
                 ))
         # Mirrors how `nihil start --vpn` picks a config when no file is given.
         vpn_dir = NIHIL_HOME / "vpn"
-        configs = sorted(vpn_dir.glob("*.ovpn")) if vpn_dir.is_dir() else []
+        configs = sorted([*vpn_dir.glob("*.ovpn"), *vpn_dir.glob("*.conf")]) if vpn_dir.is_dir() else []
         for index, config in enumerate(configs, 1):
             if config.name != "client.ovpn":
                 self._sensitive[config.name] = f"<vpn-config-{index}>"

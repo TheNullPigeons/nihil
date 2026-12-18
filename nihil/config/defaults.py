@@ -21,6 +21,13 @@ NIHIL_RESOURCES_REPO = "https://github.com/TheNullPigeons/nihil-resources.git"
 def ensure_filesystem() -> None:
     """Crée les répertoires et fichiers par défaut (~/.nihil/my-resources/setup/...)."""
     base = NIHIL_HOME / "my-resources" / "setup"
+    # Workspaces, VPN configs and /etc/hosts backups hold engagement data: owner only.
+    NIHIL_HOME.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        if NIHIL_HOME.stat().st_mode & 0o077:
+            NIHIL_HOME.chmod(0o700)
+    except OSError:
+        pass
     (NIHIL_HOME / "vpn").mkdir(parents=True, exist_ok=True)
 
     # --- zsh ---

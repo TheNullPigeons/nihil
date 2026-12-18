@@ -4,6 +4,7 @@
 
 import getpass
 import os
+import re
 import secrets
 import shlex
 import subprocess
@@ -25,6 +26,7 @@ from nihil.features.browser_ui import (
     is_page_ready as browser_ui_is_page_ready,
 )
 from nihil.manager import NihilManager
+from nihil.manager.manager import WIREGUARD_DOWN, is_wireguard_config
 from nihil.cli.parser import create_parser
 from nihil.console import NihilFormatter, print_compact_banner
 from nihil.exceptions import NihilError
@@ -122,12 +124,20 @@ class NihilController:
             return ("Installed", self.formatter.YELLOW)
         return "Available"
 
+    TMUX_COMMAND = "tmux new-session -A -s nihil"
+    # docker exec gives zellij no $SHELL, so it would fall back to sh.
+    ZELLIJ_COMMAND = "zellij attach --create nihil options --default-shell zsh"
+
     def _start_shell_command(self, args, config=None) -> str:
         if getattr(args, "tmux", False):
-            return "tmux new-session -A -s nihil"
+            return self.TMUX_COMMAND
+        if getattr(args, "zellij", False):
+            return self.ZELLIJ_COMMAND
         shell = getattr(config or self.config, "default_shell", "zsh")
         if shell == "tmux":
-            return "tmux new-session -A -s nihil"
+            return self.TMUX_COMMAND
+        if shell == "zellij":
+            return self.ZELLIJ_COMMAND
         if shell == "bash":
             return "bash"
         return "zsh"
@@ -143,15 +153,15 @@ class NihilController:
         if default_file.is_file():
             return str(default_file.resolve())
 
-        configs = sorted(vpn_dir.glob("*.ovpn"))
+        configs = sorted([*vpn_dir.glob("*.ovpn"), *vpn_dir.glob("*.conf")])
         if len(configs) == 1:
             return str(configs[0].resolve())
         if not configs:
             raise FileNotFoundError(
-                f"No VPN config found in {vpn_dir}. Add client.ovpn there or run: nihil start <name> --vpn /path/to/client.ovpn"
+                f"No VPN config found in {vpn_dir}. Add client.ovpn (or a WireGuard .conf) there or run: nihil start <name> --vpn /path/to/config"
             )
         raise ValueError(
-            f"Multiple VPN configs found in {vpn_dir}. Use: nihil start <name> --vpn /path/to/client.ovpn"
+            f"Multiple VPN configs found in {vpn_dir}. Use: nihil start <name> --vpn /path/to/config"
         )
 
     def _apply_vpn_network_policy(self, args, explicit_network: bool) -> bool:
@@ -159,7 +169,7 @@ class NihilController:
             return True
         if explicit_network:
             print(self.formatter.error(
-                "VPN cannot be used with --network host because OpenVPN would modify the host network namespace. "
+                "VPN cannot be used with --network host because the VPN would modify the host network namespace. "
                 "Use --network docker or omit --network."
             ), file=sys.stderr)
             return False
@@ -186,9 +196,21 @@ class NihilController:
             raise ValueError("VPN user and password cannot contain newlines.")
         return user, password
 
-    def _start_vpn_with_feedback(self, container, config_path: str = "/opt/nihil/vpn/client.ovpn",
+    def _ensure_vpn(self, container, auth: Optional[Tuple[str, str]] = None) -> None:
+        """Bring back the VPN nihil configured for this container if its tunnel is down."""
+        env = container.attrs.get("Config", {}).get("Env") or []
+        if any(e in ("NIHIL_VPN=managed", "NIHIL_VPN=1") for e in env) and not self.manager.wait_for_vpn(container, timeout=2):
+            self._start_vpn_with_feedback(container, auth=auth)
+
+    def _start_vpn_with_feedback(self, container, config_path: Optional[str] = None,
                                  auth: Optional[Tuple[str, str]] = None) -> None:
-        """Start OpenVPN inside the container and wait for the tunnel with a visual spinner."""
+        """Start the VPN inside the container and wait for the tunnel with a visual spinner."""
+        config_path = config_path or self.manager.managed_vpn_config(container)
+        wireguard = is_wireguard_config(config_path)
+        if wireguard and auth:
+            print(self.formatter.warning("--vpn-user/--vpn-pass only apply to OpenVPN; ignored for this WireGuard config."))
+            auth = None
+        name, interface = ("WireGuard", Path(config_path).stem) if wireguard else ("OpenVPN", "tun0")
         conflicts = self.manager.find_vpn_conflicts(container, config_path)
         if conflicts:
             print(self.formatter.warning(
@@ -197,19 +219,21 @@ class NihilController:
                 "Stop the other container or use a different config."
             ))
         try:
-            with self._loading("Starting OpenVPN and waiting for tunnel (tun0)..."):
+            with self._loading(f"Starting {name} and waiting for tunnel ({interface})..."):
                 connected = self.manager.start_vpn(container, config_path=config_path, auth=auth)
             if connected:
                 print(self.formatter.success("VPN tunnel established."))
             else:
                 print(self.formatter.warning(
-                    "VPN tunnel did not come up within the timeout. "
-                    "OpenVPN may still be connecting in background; "
-                    "check with 'ip a show tun0' or 'cat /var/log/nihil/vpn.log' inside the container."
+                    f"VPN tunnel ({interface}) is not up. "
+                    "Full log: /var/log/nihil/vpn.log inside the container."
                 ))
+                log = self.manager.vpn_log_tail(container)
+                if log:
+                    print(log)
         except KeyboardInterrupt:
             print(self.formatter.warning(
-                "Skipping VPN wait (Ctrl+C). OpenVPN is still starting in background."
+                f"Skipping VPN wait (Ctrl+C). {name} is still starting in background."
             ))
 
     def run(self, args: Optional[list] = None) -> int:
@@ -229,7 +253,7 @@ class NihilController:
             print(f"Nihil version {__version__}")
             return 0
         if parsed_args.command == "doctor":
-            doctor = NihilDoctor(formatter=self.formatter)
+            doctor = NihilDoctor(formatter=self.formatter, manager_factory=self._configured_manager)
             if parsed_args.json:
                 return doctor.run(output="json")
             if parsed_args.report == "-":
@@ -242,8 +266,7 @@ class NihilController:
         if parsed_args.command == "image" and parsed_args.image_action != "list":
             return self._cmd_image(parsed_args)
         try:
-            self.manager = NihilManager()
-            self._configure_image_registry()
+            self._configured_manager()
         except NihilError as e:
             print(self.formatter.error(str(e)), file=sys.stderr)
             return e.exit_code
@@ -278,6 +301,11 @@ class NihilController:
         elif parsed_args.command == "completion":
             return self._cmd_completion(parsed_args)
         return 0
+
+    def _configured_manager(self) -> NihilManager:
+        self.manager = NihilManager()
+        self._configure_image_registry()
+        return self.manager
 
     def _configure_image_registry(self) -> None:
         """Point short image references to the currently active fork."""
@@ -419,6 +447,9 @@ class NihilController:
         verbose_info(f"Looking for container '{container_name}'...")
         container = self.manager.get_container(container_name)
         container_existed = container is not None
+        if container_existed and getattr(args, "systemd", False) and container.attrs.get("Config", {}).get("Cmd") != ["systemd"]:
+            print(self.formatter.error(f"Enable systemd by recreating this container: nihil upgrade {container_name} --systemd"))
+            return 1
         preset_result = self._resolve_start_preset(args, container_existed, verbose)
         if isinstance(preset_result, int):
             return preset_result
@@ -445,7 +476,7 @@ class NihilController:
         explicit_network = args.network is not None
         if args.privileged is None:
             args.privileged = getattr(config, "default_privileged", False)
-        for field in ("browser_ui", "tmux", "no_shell"):
+        for field in ("browser_ui", "tmux", "zellij", "no_shell"):
             if getattr(args, field, None) is None:
                 setattr(args, field, False)
 
@@ -504,7 +535,7 @@ class NihilController:
                 ))
             if getattr(args, "vpn", None) and self._container_uses_host_network(container):
                 print(self.formatter.error(
-                    "This existing container uses host networking. VPN is refused because OpenVPN would modify the host network namespace. "
+                    "This existing container uses host networking. VPN is refused because the VPN would modify the host network namespace. "
                     f"Recreate it with VPN support, e.g.: nihil remove {container_name} && nihil start {container_name} --vpn"
                 ))
                 return 1
@@ -517,12 +548,8 @@ class NihilController:
                 if verbose:
                     print(self.formatter.success(f"Container '{container_name}' started successfully."))
             env_list = container.attrs.get("Config", {}).get("Env") or []
-            container_has_vpn_config = any(
-                e in ("NIHIL_VPN=managed", "NIHIL_VPN=1") for e in env_list
-            )
-            session_vpn_requested = bool(getattr(args, "vpn", None))
-            if container_has_vpn_config and not session_vpn_requested and not self.manager.wait_for_vpn(container, timeout=2):
-                self._start_vpn_with_feedback(container, auth=vpn_auth)
+            if not getattr(args, "vpn", None):
+                self._ensure_vpn(container, auth=vpn_auth)
             delay_info = not args.no_shell and any(e == "NIHIL_BROWSER_UI=1" for e in env_list)
             if verbose and not delay_info:
                 self._print_container_info(container, args, created=False, update_available=get_update(container))
@@ -642,10 +669,12 @@ class NihilController:
                 browser_ui_port=browser_ui_port if browser_ui_enabled else None,
                 browser_ui_password=browser_ui_password if browser_ui_enabled else None,
                 environment=environment,
+                systemd=getattr(args, "systemd", False),
             )
             verbose_info(f"Container '{container_name}' created.")
             verbose_info(f"Starting container '{container_name}'...")
-            self.manager.start_container(container)
+            with self._loading(f"Starting container '{container_name}'..."):
+                self.manager.start_container(container)
             if verbose:
                 print(self.formatter.success(f"Container '{container_name}' created and started successfully."))
             if not getattr(args, "no_my_resources", False) and startup_scripts is None:
@@ -692,12 +721,16 @@ class NihilController:
                         if not legacy_ready:
                             print(self.formatter.error("Legacy VPN is not ready; refusing to start a competing OpenVPN process. Retry after startup completes."))
                             return 1
-                    if self.manager.copy_file_into_container(container, str(vpn_file), "/tmp/nihil_vpn.ovpn"):
-                        container.exec_run(["killall", "openvpn"])
-                        self._start_vpn_with_feedback(container, config_path="/tmp/nihil_vpn.ovpn", auth=vpn_auth)
-                        command = f"sh -c {shlex.quote(command + '; killall openvpn >/dev/null 2>&1')}"
+                    wireguard = is_wireguard_config(vpn_file.name)
+                    session_path = "/tmp/nihil_vpn.conf" if wireguard else "/tmp/nihil_vpn.ovpn"
+                    if self.manager.copy_file_into_container(container, str(vpn_file), session_path):
+                        self.manager.stop_vpn(container)
+                        self._start_vpn_with_feedback(container, config_path=session_path, auth=vpn_auth)
+                        teardown = (f"sh -c {shlex.quote(WIREGUARD_DOWN)} sh {session_path}"
+                                    if wireguard else "killall openvpn")
+                        command = f"sh -c {shlex.quote(command + f'; {teardown} >/dev/null 2>&1')}"
                     else:
-                        print(self.formatter.warning("Could not copy VPN config into container. Start OpenVPN manually if needed."))
+                        print(self.formatter.warning("Could not copy VPN config into container. Start the VPN manually if needed."))
                 else:
                     print(self.formatter.warning(f"VPN file not found: {vpn_file}"))
         if not args.no_shell:
@@ -726,6 +759,7 @@ class NihilController:
                             pass
             if browser_ui_port:
                 ready = False
+                progress = ""
                 loading = self._loading("Starting Browser UI...")
                 with loading:
                     deadline = time.monotonic() + 180
@@ -745,7 +779,12 @@ class NihilController:
                     if verbose:
                         print(self.formatter.success("Browser UI ready."))
                 else:
-                    print(self.formatter.warning("Browser UI may still be starting; open the link from the recap when ready."))
+                    print(self.formatter.warning(
+                        "Browser UI is not ready yet"
+                        + (f" (last step: {progress})" if progress else "")
+                        + "; the first start installs the desktop and can take several minutes. "
+                        f"Follow it with: docker exec {container.name} cat /tmp/nihil_browser_ui_status"
+                    ))
                 session_str = browser_ui_get_session_str(container, container_name)
                 self._print_container_info(container, args, created=not container_existed, browser_ui_session=session_str, update_available=get_update(container))
             verbose_info(f"Connecting to container '{container_name}'...")
@@ -829,7 +868,7 @@ class NihilController:
         except Exception:
             has_tun = False
         if vpn_flag:
-            vpn_display = "[green]Enabled[/]"
+            vpn_display = f"[green]Enabled[/] ({'WireGuard' if env.get('NIHIL_VPN_TYPE') == 'wireguard' else 'OpenVPN'})"
         elif requested_session_vpn and has_tun:
             vpn_display = "[yellow]Session only[/] (config copied inside)"
         else:
@@ -866,7 +905,7 @@ class NihilController:
             browser_ui_display = "[red]Disabled[/]"
         # Env vars nihil sets internally (VPN, X11/Wayland, browser UI...): not what --env is about.
         internal_env_keys = {
-            "NIHIL_VPN", "DISPLAY", "NIHIL_X_MODE", "XAUTHORITY",
+            "NIHIL_VPN", "NIHIL_VPN_TYPE", "DISPLAY", "NIHIL_X_MODE", "XAUTHORITY",
             "_JAVA_AWT_WM_NONREPARENTING", "QT_X11_NO_MITSHM",
             "XDG_RUNTIME_DIR", "WAYLAND_DISPLAY", "NIHIL_WAYLAND",
             "NIHIL_BROWSER_UI", "NIHIL_BROWSER_UI_PORT",
@@ -896,7 +935,9 @@ class NihilController:
         table.add_row("Wayland", wayland_display)
         table.add_row("Browser UI", browser_ui_display)
         for i, (k, v) in enumerate(sorted(custom_env.items())):
-            table.add_row("Env" if i == 0 else "", f"{k}={v}")
+            # The recap is often on screen or recorded: never print what looks like a secret.
+            shown = "***" if re.search(r"PASS|SECRET|TOKEN|KEY|PWD|CRED|AUTH|COOKIE", k, re.I) else v
+            table.add_row("Env" if i == 0 else "", f"{k}={shown}")
         if browser_ui_flag:
             if browser_ui_session:
                 table.add_row("Session (browser)", f"[green]{browser_ui_session}[/]")
@@ -982,9 +1023,7 @@ class NihilController:
                         print(self.formatter.success("Browser UI ready."))
                     else:
                         print(self.formatter.warning("Browser UI is still starting; open the link again when ready."))
-                if any(e in ("NIHIL_VPN=managed", "NIHIL_VPN=1") for e in env_list):
-                    if not self.manager.wait_for_vpn(container, timeout=2):
-                        self._start_vpn_with_feedback(container)
+                self._ensure_vpn(container)
             except (NihilError, APIError, ValueError) as exc:
                 print(self.formatter.error(f"Could not restart container '{container_name}': {exc}"), file=sys.stderr)
                 errors += 1
@@ -1051,7 +1090,8 @@ class NihilController:
             workspace_path = self.manager.get_container_workspace_path(container) if wipe else None
             if container.status == "running":
                 print(self.formatter.info(f"Stopping container '{container_name}'..."))
-                self.manager.stop_container(container)
+                # Removed right after: no point waiting long for a clean shutdown.
+                self.manager.stop_container(container, timeout=2)
             print(self.formatter.info(f"Removing container '{container_name}'..."))
             self.manager.remove_container(container, force=args.force)
             browser_ui_clear_password(container_name)
@@ -1061,20 +1101,17 @@ class NihilController:
         return 1 if errors > 0 else 0
 
     @staticmethod
-    def _is_protected_path(path: Path) -> bool:
-        """True for paths too dangerous to ever delete: the filesystem root, the
-        home directory, or any directory that contains the home or the current
-        working directory. This guard is never bypassed, even with --force."""
+    def _is_nihil_workspace(path: Path, container_name: str) -> bool:
+        """True only for the workspace nihil created itself: ~/.nihil/workspaces/<container>.
+        Workspaces mounted with --workspace or --workspace-here belong to the user and are
+        never deleted. Symlinks are resolved, so a link out of ~/.nihil is refused too.
+        This guard is never bypassed, even with --force."""
         try:
             resolved = path.expanduser().resolve()
+            expected = (NIHIL_HOME / "workspaces").resolve() / container_name
         except (OSError, RuntimeError):
-            return True  # cannot resolve: refuse rather than risk it
-        home = Path.home().resolve()
-        cwd = Path.cwd().resolve()
-        protected = {Path(resolved.anchor), home}
-        protected.update(home.parents)
-        protected.update(cwd.parents)
-        return resolved in protected
+            return False  # cannot resolve: refuse rather than risk it
+        return resolved == expected
 
     def _wipe_workspace(self, container_name: str, workspace_path: Optional[str], skip_confirm: bool) -> None:
         """Permanently delete a container's /workspace directory on the host, once it has been removed."""
@@ -1084,11 +1121,11 @@ class NihilController:
             print(self.formatter.info(f"No /workspace mount found for '{container_name}'; nothing to wipe."))
             return
         path = Path(workspace_path)
-        if self._is_protected_path(path):
+        if not self._is_nihil_workspace(path, container_name):
             print(self.formatter.error(
-                f"Refusing to wipe '{path}': it is a protected directory "
-                "(filesystem root, your home, or a parent of your working directory). "
-                "Delete it manually if you really mean to."
+                f"Refusing to wipe '{path}': --wipe only deletes workspaces nihil created in "
+                f"{NIHIL_HOME / 'workspaces'}. This one was mounted with --workspace or "
+                "--workspace-here; delete it manually if you really mean to."
             ), file=sys.stderr)
             return
         if not path.exists():
@@ -1126,7 +1163,7 @@ class NihilController:
         environment = self._parse_env_args(getattr(args, "env", None))
         if environment is None:
             return 1
-        command = args.exec_command or ["zsh"]
+        command = args.exec_command or self._start_shell_command(args)
         self.manager.exec_in_container(container, command, environment=environment)
         return 0
 
@@ -1224,16 +1261,19 @@ class NihilController:
         """Met à jour l'image d'un ou plusieurs containers et les recrée à l'identique."""
         container_names: List[str] = getattr(args, "names", []) or []
         upgrade_all = getattr(args, "all", False)
+        upgrade_stopped = getattr(args, "stopped", False)
         start_after_upgrade = getattr(args, "start", False)
 
-        if upgrade_all and container_names:
-            print(self.formatter.error("Use either explicit container names or --all, not both."))
+        if (upgrade_all or upgrade_stopped) and container_names:
+            print(self.formatter.error("Use either explicit container names, --all, or --stopped."))
             return 1
 
-        if upgrade_all:
+        if upgrade_all or upgrade_stopped:
             nihil_containers = self.manager.list_containers(all=True)
+            if upgrade_stopped:
+                nihil_containers = [c for c in nihil_containers if c.status in {"exited", "created"}]
             if not nihil_containers:
-                print(self.formatter.warning("No nihil containers found."))
+                print(self.formatter.warning("No stopped nihil containers found." if upgrade_stopped else "No nihil containers found."))
                 return 0
             container_names = [c.name for c in nihil_containers]
 
@@ -1315,9 +1355,8 @@ class NihilController:
             return 1
 
         errors = 0
+        pulled_images: set[str] = set()
         for container_name in container_names:
-            print()
-            print(self.formatter.section_header(f"UPGRADING '{container_name}'", "⬆️  "))
 
             # 1. Récupérer le container
             container = self.manager.get_container(container_name)
@@ -1330,6 +1369,9 @@ class NihilController:
             snapshot = self.manager.snapshot_container_config(container)
             current_image_tag = snapshot["image"]
             config_changes: List[str] = []
+            if getattr(args, "systemd", False) and not snapshot.get("systemd"):
+                snapshot["systemd"] = True
+                config_changes.append("systemd: enabled")
 
             browser_ui_enabled = snapshot.get("environment", {}).get("NIHIL_BROWSER_UI") == "1"
             enable_x11, enable_wayland, _ = self._resolve_display_forwarding(
@@ -1401,17 +1443,12 @@ class NihilController:
             current_label = self.manager.short_image_name(current_image_tag)
             if current_display_version:
                 current_label = f"{current_label} ({current_display_version})"
-            print(self.formatter.info(f"Container image: {current_label} ({current_image_tag})"))
-            if target_image != current_image_tag:
-                print(self.formatter.info(f"Targeting image: {target_image}"))
-            for change in config_changes:
-                print(self.formatter.info(f"Changing {change}"))
-
             # 3. Pull la nouvelle image (uniquement si --pull)
-            if do_pull:
+            if do_pull and target_image not in pulled_images:
                 print(self.formatter.info(f"Pulling '{target_image}'..."))
                 try:
                     self.manager._pull_with_progress(target_image)
+                    pulled_images.add(target_image)
                 except Exception as e:
                     print(self.formatter.error(f"Failed to pull image '{target_image}': {e}"))
                     errors += 1
@@ -1422,9 +1459,17 @@ class NihilController:
                     self.manager.client.images.get(target_image)
                 except Exception:
                     print(self.formatter.error(
-                        f"Image '{target_image}' not found locally. "
+                        f"Image '{target_image}' for '{container_name}' not found locally. "
                         f"Run 'nihil update' or 'nihil upgrade --pull' first."
                     ))
+                    errors += 1
+                    continue
+
+            if snapshot.get("systemd"):
+                try:
+                    self.manager.validate_systemd_support(target_image)
+                except Exception as e:
+                    print(self.formatter.error(str(e)))
                     errors += 1
                     continue
 
@@ -1442,13 +1487,17 @@ class NihilController:
                 pass
 
             if old_id and new_id and old_id == new_id and not force_upgrade and not config_changes:
-                print(self.formatter.info(
-                    "Container is already running on this image. "
-                    "Use --force to recreate anyway, --pull to fetch a newer one, or pass config changes."
-                ))
                 if start_after_upgrade:
                     container_to_enter = container
                 continue
+
+            print()
+            print(self.formatter.section_header(f"UPGRADING '{container_name}'", "⬆️  "))
+            print(self.formatter.info(f"Container image: {current_label} ({current_image_tag})"))
+            if target_image != current_image_tag:
+                print(self.formatter.info(f"Targeting image: {target_image}"))
+            for change in config_changes:
+                print(self.formatter.info(f"Changing {change}"))
 
             print(self.formatter.info("Backing up container specific files..."))
             paths_to_preserve = [
@@ -1498,10 +1547,7 @@ class NihilController:
                         print(self.formatter.info("Restoring container specific files..."))
                         self.manager.restore_container_data(new_container, saved_files)
                     if keep_running:
-                        new_env = new_container.attrs.get("Config", {}).get("Env") or []
-                        if any(e in ("NIHIL_VPN=managed", "NIHIL_VPN=1") for e in new_env):
-                            if not self.manager.wait_for_vpn(new_container, timeout=2):
-                                self._start_vpn_with_feedback(new_container)
+                        self._ensure_vpn(new_container)
                 finally:
                     # Restoration uses exec, so stopped containers must run temporarily.
                     if saved_files and not keep_running:
@@ -1997,7 +2043,7 @@ class NihilController:
                     "privileged", "network", "image", "workspace", "workspace_here", "vpn", "env",
                     "disable_x11", "disable_wayland", "no_my_resources", "no_nihil_resources",
                     "browser_ui", "browser_ui_resolution", "browser_ui_port", "browser_ui_password",
-                    "log", "tmux", "no_shell",
+                    "log", "tmux", "zellij", "no_shell",
                 )
                 options = {
                     field: getattr(args, field)

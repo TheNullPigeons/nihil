@@ -104,7 +104,7 @@ class TestNihilHistory:
         log_command(["start", "c1", "--vpn-user", "alice", "--vpn-pass", "s3cret"], exit_code=0)
 
         content = temp_history_path.read_text()
-        assert content.strip() == "nihil start c1 --vpn-user alice --vpn-pass ***"
+        assert content.strip() == "nihil start c1 --vpn-user *** --vpn-pass ***"
 
     def test_log_command_keeps_bare_vpn_flag(self, temp_history_path):
         """--vpn with no value (nargs='?') must not swallow the next flag."""

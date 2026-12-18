@@ -16,7 +16,7 @@ _CONFIG_INFO = {
     "network.default_network": ("Default container network.", "host | docker | nat | disabled"),
     "container_defaults.privileged": ("Enable Docker privileged mode by default for new containers.", "true | false"),
     "workspace.default_path": ("Host path mounted at /workspace by default.", "path | null"),
-    "shell.default_shell": ("Shell opened in the container.", "zsh | bash | tmux"),
+    "shell.default_shell": ("Shell opened in the container.", "zsh | bash | tmux | zellij"),
     "shell.logging.always_enable": ("Record each shell session by default.", "true | false"),
     "shell.logging.method": ("Session recording format.", "asciinema | script"),
     "my_resources.enabled": ("Mount ~/.nihil/my-resources into new containers.", "true | false"),
@@ -59,13 +59,14 @@ _CONTAINER_INFO = {
     "browser_ui_password": ("Browser desktop password; stored in this protected preset file.", "string | null for generated"),
     "log": ("Record the shell session.", "true | false | default"),
     "tmux": ("Open the shell in tmux.", "true | false | null (off)"),
+    "zellij": ("Open the shell in zellij.", "true | false | null (off)"),
     "no_shell": ("Skip opening a shell after startup.", "true | false | null (open shell)"),
     "scripts": ("Run these startup scripts after container creation.", "YAML list of script names | null (default setup)"),
 }
 
 _ENUMS = {
     "network.default_network": ("host", "docker", "nat", "disabled"),
-    "shell.default_shell": ("zsh", "bash", "tmux"),
+    "shell.default_shell": ("zsh", "bash", "tmux", "zellij"),
     "shell.logging.method": ("asciinema", "script"),
     "image_sources.active": ("upstream", "personal"),
     "image_sources.channel": ("main", "dev"),
@@ -82,7 +83,7 @@ _STRING_OR_NULL = {
 }
 _BOOLEAN_CONTAINER_FIELDS = {
     "privileged", "workspace_here", "disable_x11", "disable_wayland", "no_my_resources",
-    "no_nihil_resources", "browser_ui", "log", "tmux", "no_shell",
+    "no_nihil_resources", "browser_ui", "log", "tmux", "zellij", "no_shell",
 }
 _CONTAINER_LABELS = {
     "privileged": "--privileged",
@@ -102,6 +103,7 @@ _CONTAINER_LABELS = {
     "browser_ui_password": "--browser-ui-password",
     "log": "--log",
     "tmux": "--tmux",
+    "zellij": "--zellij",
     "no_shell": "--no-shell",
     "scripts": "--startup-script",
 }
@@ -260,6 +262,7 @@ class PresetConfigEditor(App[tuple[dict, dict] | None]):
                 "browser_ui_password": "generated",
                 "log": "default",
                 "tmux": "off",
+                "zellij": "off",
                 "no_shell": "open shell",
                 "scripts": "default setup",
             }

@@ -3,6 +3,7 @@
 """Browser UI : stockage des mots de passe (wrapper), détection de la page prête."""
 
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Optional
@@ -10,6 +11,16 @@ from urllib.request import Request, urlopen
 from urllib.error import URLError, HTTPError
 
 from nihil.config import BROWSER_UI_PASSWORDS_FILE
+
+
+def _write_private(path: Path, data: dict) -> None:
+    """Write the file as 0600 from the start, then swap it in atomically."""
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.unlink(missing_ok=True)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w") as fh:
+        fh.write(json.dumps(data, indent=0))
+    os.replace(tmp, path)
 
 
 def save_password(container_name: str, password: str) -> None:
@@ -25,11 +36,7 @@ def save_password(container_name: str, password: str) -> None:
         except OSError as e:
             print(f"Warning: could not read browser UI password file: {e}", file=sys.stderr)
     data[container_name] = password
-    path.write_text(json.dumps(data, indent=0))
-    try:
-        path.chmod(0o600)
-    except OSError as e:
-        print(f"Warning: could not set permissions on {path}: {e}. Passwords may be readable by other users.", file=sys.stderr)
+    _write_private(path, data)
 
 
 def load_password(container_name: str) -> Optional[str]:
@@ -53,7 +60,7 @@ def clear_password(container_name: str) -> None:
         data = json.loads(path.read_text())
         data.pop(container_name, None)
         if data:
-            path.write_text(json.dumps(data, indent=0))
+            _write_private(path, data)
         else:
             path.unlink()
     except (json.JSONDecodeError, OSError):

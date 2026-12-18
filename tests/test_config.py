@@ -41,6 +41,13 @@ class TestEnsureFilesystem:
         assert (base / "tmux").is_dir()
         assert (base / "tmux" / "tmux.conf").exists()
 
+    def test_ensure_filesystem_makes_nihil_home_private(self, tmp_path, monkeypatch):
+        home = tmp_path / "nihil"
+        home.mkdir(mode=0o755)
+        monkeypatch.setattr("nihil.config.defaults.NIHIL_HOME", home)
+        ensure_filesystem()
+        assert home.stat().st_mode & 0o777 == 0o700
+
     def test_ensure_filesystem_idempotent(self, tmp_path, monkeypatch):
         monkeypatch.setattr("nihil.config.defaults.NIHIL_HOME", tmp_path / "nihil")
         ensure_filesystem()
@@ -88,3 +95,10 @@ class TestCorruptConfigWarning:
         err = capsys.readouterr().err
         assert "not a YAML mapping" in err
         assert config.default_shell == "zsh"
+
+
+def test_default_shell_accepts_zellij(tmp_path, monkeypatch):
+    cfg = tmp_path / "config.yml"
+    cfg.write_text("shell:\n  default_shell: zellij\n")
+    monkeypatch.setattr("nihil.config.user_config.CONFIG_FILE", cfg)
+    assert NihilConfig().default_shell == "zellij"

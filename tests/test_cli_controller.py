@@ -64,7 +64,7 @@ class TestMainEntryPoint:
 class TestUpgradeContainerState:
     @pytest.mark.parametrize("status", ["running", "exited"])
     @pytest.mark.parametrize("saved_files", [{}, {"/root/.zsh_history": b"archive"}])
-    @pytest.mark.parametrize("mode", ["named", "all", "start", "restore-error"])
+    @pytest.mark.parametrize("mode", ["named", "all", "stopped", "start", "restore-error"])
     def test_upgrade_preserves_state(self, status, saved_files, mode):
         from nihil.cli.controller import NihilController
 
@@ -80,6 +80,11 @@ class TestUpgradeContainerState:
         new_container = SimpleNamespace(status="created", attrs={})
         manager.get_container.return_value = container
         manager.list_containers.return_value = [container]
+        if mode == "stopped":
+            manager.list_containers.return_value += [
+                SimpleNamespace(name="active", status="running"),
+                SimpleNamespace(name="paused", status="paused"),
+            ]
         manager.snapshot_container_config.return_value = {
             "image": "nihil/full:local", "environment": {}
         }
@@ -93,13 +98,21 @@ class TestUpgradeContainerState:
         if mode == "restore-error":
             manager.restore_container_data.side_effect = RuntimeError("restore failed")
         args = SimpleNamespace(
-            names=[] if mode == "all" else ["lab"],
-            all=mode == "all", start=mode == "start",
+            names=[] if mode in {"all", "stopped"} else ["lab"],
+            all=mode == "all", stopped=mode == "stopped", start=mode == "start",
         )
+
+        if mode == "stopped" and status == "running":
+            assert controller._cmd_upgrade(args) == 0
+            manager.get_container.assert_not_called()
+            manager.recreate_container.assert_not_called()
+            return
 
         failed = mode == "restore-error" and bool(saved_files)
         assert controller._cmd_upgrade(args) == (1 if failed else 0)
 
+        if mode == "stopped":
+            manager.get_container.assert_called_once_with("lab")
         keep_running = status == "running" or mode == "start"
         assert (new_container.status == "running") == keep_running
         if keep_running or saved_files:
@@ -140,6 +153,21 @@ class TestExecEnv:
             container, ["env"], environment={"A": "1", "HOST_VAR": "from-host"}
         )
 
+    @pytest.mark.parametrize("shell,expected", [
+        ("zsh", "zsh"), ("zellij", "zellij attach --create nihil options --default-shell zsh"),
+    ])
+    def test_exec_without_command_opens_configured_shell(self, shell, expected):
+        from nihil.cli.controller import NihilController
+        controller = object.__new__(NihilController)
+        controller.formatter = MagicMock()
+        controller.manager = MagicMock()
+        controller.config = SimpleNamespace(default_shell=shell)
+        container = SimpleNamespace(status="running")
+        controller.manager.get_container.return_value = container
+
+        assert controller._cmd_exec(SimpleNamespace(name="c1", exec_command=[], env=None)) == 0
+        controller.manager.exec_in_container.assert_called_once_with(container, expected, environment={})
+
     def test_exec_rejects_invalid_env(self):
         from nihil.cli.controller import NihilController
         controller = object.__new__(NihilController)
@@ -171,6 +199,16 @@ class TestStartShellCommand:
         controller = self._make_controller("tmux")
         args = SimpleNamespace(tmux=False)
         assert controller._start_shell_command(args) == "tmux new-session -A -s nihil"
+
+    def test_zellij_flag_overrides_default_shell(self):
+        controller = self._make_controller("bash")
+        args = SimpleNamespace(tmux=False, zellij=True)
+        assert controller._start_shell_command(args) == "zellij attach --create nihil options --default-shell zsh"
+
+    def test_zellij_config_opens_zellij(self):
+        controller = self._make_controller("zellij")
+        args = SimpleNamespace(tmux=False, zellij=False)
+        assert controller._start_shell_command(args) == "zellij attach --create nihil options --default-shell zsh"
 
     def test_bash_config_opens_bash(self):
         controller = self._make_controller("bash")
@@ -527,7 +565,14 @@ class TestResolveDisplayForwarding:
 
 
 class TestWipeWorkspaceGuard:
-    """The --wipe guard must never delete a catastrophic host path, even with --force."""
+    """--wipe may only delete ~/.nihil/workspaces/<container>, never a user directory, even with --force."""
+
+    @pytest.fixture
+    def nihil_home(self, tmp_path, monkeypatch):
+        home = tmp_path / ".nihil"
+        (home / "workspaces").mkdir(parents=True)
+        monkeypatch.setattr("nihil.cli.controller.NIHIL_HOME", home)
+        return home
 
     def _controller(self):
         from nihil.cli.controller import NihilController
@@ -536,42 +581,42 @@ class TestWipeWorkspaceGuard:
         controller.formatter = NihilFormatter(use_colors=False)
         return controller
 
-    def test_protected_paths_detected(self):
-        from pathlib import Path
-        c = self._controller()
-        assert c._is_protected_path(Path("/")) is True
-        assert c._is_protected_path(Path.home()) is True
-        assert c._is_protected_path(Path.home().parent) is True
-
-    def test_wipe_refuses_home_even_with_force(self, monkeypatch):
-        from pathlib import Path
-        c = self._controller()
-        called = []
-        monkeypatch.setattr("shutil.rmtree", lambda *a, **k: called.append(a))
-        c._wipe_workspace("box", str(Path.home()), skip_confirm=True)
-        assert called == []  # guard blocked the deletion
-
-    def test_wipe_deletes_a_safe_dir_with_force(self, tmp_path, monkeypatch):
-        c = self._controller()
-        target = tmp_path / "ws"
+    def test_wipes_nihil_workspace_with_force(self, nihil_home):
+        target = nihil_home / "workspaces" / "box"
         target.mkdir()
         (target / "file.txt").write_text("x")
-        # A deep temp dir is not protected: --force wipes it without a prompt.
-        c._wipe_workspace("box", str(target), skip_confirm=True)
+        self._controller()._wipe_workspace("box", str(target), skip_confirm=True)
         assert not target.exists()
 
-    def test_wipe_respects_declined_confirmation(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize("make_target", [
+        lambda tmp, home: tmp / "Downloads",                      # --workspace / --workspace-here
+        lambda tmp, home: home / "workspaces",                    # the parent of every workspace
+        lambda tmp, home: home / "workspaces" / "other",          # another container's workspace
+        lambda tmp, home: home / "workspaces" / "box" / "sub",    # a subfolder
+    ])
+    def test_refuses_any_other_directory_even_with_force(self, tmp_path, nihil_home, make_target):
+        target = make_target(tmp_path, nihil_home)
+        target.mkdir(parents=True, exist_ok=True)
+        (target / "keep.txt").write_text("x")
+        self._controller()._wipe_workspace("box", str(target), skip_confirm=True)
+        assert (target / "keep.txt").exists()
+
+    def test_refuses_symlink_pointing_outside(self, tmp_path, nihil_home):
+        user_dir = tmp_path / "Downloads"
+        user_dir.mkdir()
+        (user_dir / "keep.txt").write_text("x")
+        link = nihil_home / "workspaces" / "box"
+        link.symlink_to(user_dir)
+        self._controller()._wipe_workspace("box", str(link), skip_confirm=True)
+        assert (user_dir / "keep.txt").exists()
+
+    def test_respects_declined_confirmation(self, nihil_home, monkeypatch):
         import sys
-        c = self._controller()
-        target = tmp_path / "ws"
+        target = nihil_home / "workspaces" / "box"
         target.mkdir()
-        called = []
-        monkeypatch.setattr("shutil.rmtree", lambda *a, **k: called.append(a))
-        # Without --force the user is asked; a 'no' must keep the directory.
         fake_confirm = type("C", (), {"ask": staticmethod(lambda *a, **k: False)})
         monkeypatch.setitem(sys.modules, "rich.prompt", type("M", (), {"Confirm": fake_confirm}))
-        c._wipe_workspace("box", str(target), skip_confirm=False)
-        assert called == []
+        self._controller()._wipe_workspace("box", str(target), skip_confirm=False)
         assert target.exists()
 
 
@@ -643,3 +688,36 @@ def test_every_variant_is_buildable():
     assert mapping["full"] == "Dockerfile"
     assert mapping["mobile"] == "Dockerfile.mobile"
     assert mapping["test"] == "Dockerfile.test"
+
+
+@pytest.mark.parametrize("pull", [False, True])
+def test_upgrade_skips_current_containers_silently_and_pulls_shared_image_once(pull, capsys):
+    from nihil.cli.controller import NihilController
+
+    controller = NihilController.__new__(NihilController)
+    controller.formatter = MagicMock()
+    controller.formatter.info.side_effect = lambda message: message
+    controller.config = SimpleNamespace(x11_by_default=False, wayland_by_default=False)
+    manager = controller.manager = MagicMock()
+    image = SimpleNamespace(id="same", short_id="same")
+    manager.get_container.side_effect = [
+        SimpleNamespace(name=name, image=image, status="exited") for name in ("one", "two")
+    ]
+    manager.snapshot_container_config.side_effect = [
+        {"image": "nihil/full:snapshot", "environment": {}},
+        {"image": "nihil/full:snapshot", "environment": {}},
+    ]
+    manager.refresh_display_forwarding.return_value = False
+    manager._variant_for_image_tag.return_value = "full"
+    manager.AVAILABLE_IMAGES = {"full": "ghcr.io/thenullpigeons/full:dev"}
+    manager.client.images.get.return_value = image
+    args = SimpleNamespace(names=["one", "two"], pull=pull)
+    assert controller._cmd_upgrade(args) == 0
+    controller.formatter.section_header.assert_not_called()
+    manager.recreate_container.assert_not_called()
+    assert manager._pull_with_progress.call_count == int(pull)
+    output = capsys.readouterr().out
+    assert "already" not in output
+    if not pull:
+        assert output == ""
+    assert "Container image:" not in output

@@ -15,7 +15,7 @@ SETUP_DIR = NIHIL_HOME / "my-resources" / "setup"
 _PRESET_OPTIONS_KEY = "container"
 _BOOLEAN_OPTIONS = {
     "privileged", "workspace_here", "disable_x11", "disable_wayland",
-    "no_my_resources", "no_nihil_resources", "browser_ui", "log", "tmux", "no_shell",
+    "no_my_resources", "no_nihil_resources", "browser_ui", "log", "tmux", "zellij", "no_shell",
 }
 _STRING_OPTIONS = {"image", "workspace", "network", "browser_ui_password"}
 
