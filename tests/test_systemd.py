@@ -170,3 +170,56 @@ def test_upgrade_enables_systemd_before_removing_container(compatible):
     assert manager.remove_container.called is compatible
     if compatible:
         assert manager.recreate_container.call_args.args[0]["systemd"] is True
+
+
+def test_parser_no_systemd_overrides_config_default():
+    parse = create_parser().parse_args
+    assert parse(["start", "lab"]).systemd is None
+    assert parse(["start", "lab", "--no-systemd"]).systemd is False
+    with pytest.raises(SystemExit):
+        parse(["start", "lab", "--systemd", "--no-systemd"])
+
+
+def test_config_default_systemd(tmp_path, monkeypatch):
+    from nihil.config.user_config import NihilConfig
+    cfg = tmp_path / "config.yml"
+    monkeypatch.setattr("nihil.config.user_config.CONFIG_FILE", cfg)
+    cfg.write_text("container_defaults:\n  privileged: false\n")
+    assert NihilConfig().default_systemd is False
+    cfg.write_text("container_defaults:\n  systemd: true\n")
+    assert NihilConfig().default_systemd is True
+
+
+@pytest.fixture
+def start_controller(monkeypatch):
+    from nihil.utils.platform_info import DockerEngine
+    ctrl = object.__new__(NihilController)
+    ctrl.config = SimpleNamespace(
+        default_network="host", x11_by_default=False, wayland_by_default=False,
+        my_resources_enabled=False, nihil_resources_enabled=False,
+        logging_always_enable=False, default_workspace=None, default_shell="zsh",
+        auto_check_updates=False, default_privileged=False, default_systemd=True,
+        nihil_history_sync_credentials=False, nihil_history_sync_hosts=False,
+        my_resources_path=None, nihil_resources_path=None, nihil_resources_auto_update=False,
+    )
+    ctrl.formatter = MagicMock()
+    ctrl.manager = MagicMock()
+    monkeypatch.setattr("nihil.utils.platform_info.get_docker_engine", lambda _: DockerEngine.NATIVE)
+    return ctrl
+
+
+@pytest.mark.parametrize("argv, expected", [([], True), (["--no-systemd"], False)])
+def test_config_default_systemd_applies_to_new_containers(start_controller, argv, expected):
+    start_controller.manager.get_container.return_value = None
+    start_controller._cmd_start(create_parser().parse_args(["start", "lab", "--image", "full", "--no-shell"] + argv))
+    assert start_controller.manager.create_container.call_args.kwargs["systemd"] is expected
+
+
+def test_config_default_systemd_ignores_existing_containers(start_controller):
+    container = start_controller.manager.get_container.return_value
+    container.status = "exited"
+    container.attrs = {"Config": {"Cmd": ["zsh"], "Env": []}, "HostConfig": {"NetworkMode": "host"}}
+    args = create_parser().parse_args(["start", "lab", "--no-shell"])
+    start_controller._cmd_start(args)
+    assert args.systemd is False
+    start_controller.manager.create_container.assert_not_called()

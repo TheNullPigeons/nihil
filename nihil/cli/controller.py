@@ -476,6 +476,9 @@ class NihilController:
         explicit_network = args.network is not None
         if args.privileged is None:
             args.privileged = getattr(config, "default_privileged", False)
+        if getattr(args, "systemd", None) is None:
+            # The config default only shapes new containers; existing ones keep their mode.
+            args.systemd = not container_existed and getattr(config, "default_systemd", False)
         for field in ("browser_ui", "tmux", "zellij", "no_shell"):
             if getattr(args, field, None) is None:
                 setattr(args, field, False)
@@ -2014,6 +2017,7 @@ class NihilController:
             table.add_row("[bold]network.default_network[/]", cfg.default_network)
             table.add_row("[bold]workspace.default_path[/]", str(cfg.default_workspace) if cfg.default_workspace else "[dim]none[/]")
             table.add_row("[bold]container_defaults.privileged[/]", "[green]yes[/]" if cfg.default_privileged else "[red]no[/]")
+            table.add_row("[bold]container_defaults.systemd[/]", "[green]yes[/]" if cfg.default_systemd else "[red]no[/]")
             table.add_row("[bold]shell.default_shell[/]", cfg.default_shell)
             table.add_row("[bold]shell.logging.always_enable[/]", "[green]yes[/]" if cfg.logging_always_enable else "[red]no[/]")
             table.add_row("[bold]shell.logging.method[/]", cfg.logging_method)

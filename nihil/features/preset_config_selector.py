@@ -15,6 +15,7 @@ from textual.widgets import DataTable, Footer, Header, Input, Static
 _CONFIG_INFO = {
     "network.default_network": ("Default container network.", "host | docker | nat | disabled"),
     "container_defaults.privileged": ("Enable Docker privileged mode by default for new containers.", "true | false"),
+    "container_defaults.systemd": ("Run systemd as PID 1 by default in new containers (Docker 28+, cgroup v2).", "true | false"),
     "workspace.default_path": ("Host path mounted at /workspace by default.", "path | null"),
     "shell.default_shell": ("Shell opened in the container.", "zsh | bash | tmux | zellij"),
     "shell.logging.always_enable": ("Record each shell session by default.", "true | false"),

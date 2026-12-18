@@ -211,7 +211,9 @@ def create_parser() -> argparse.ArgumentParser:
     start_parser.add_argument("name", help="Container name")
     start_parser.add_argument("--verbose", "-v", action="store_true", help="Show detailed startup steps and container information")
     _add_start_options(start_parser)
-    start_parser.add_argument("--systemd", action="store_true", help="Run systemd as PID 1 in a new container (requires systemd in the image and Docker 28+; no image rebuild needed).")
+    systemd = start_parser.add_mutually_exclusive_group()
+    systemd.add_argument("--systemd", dest="systemd", action="store_true", default=None, help="Run systemd as PID 1 in a new container (requires systemd in the image and Docker 28+; no image rebuild needed).")
+    systemd.add_argument("--no-systemd", dest="systemd", action="store_false", help="Do not run systemd in a new container, even if container_defaults.systemd is set.")
     start_parser.add_argument("--vpn-user", metavar="USER", default=None, help="VPN username, for configs that use auth-user-pass. Prompts for the password unless --vpn-pass is given.")
     start_parser.add_argument("--vpn-pass", metavar="PASSWORD", default=None, help="VPN password (visible in shell history and ps; prefer the prompt).")
     start_parser.add_argument(
