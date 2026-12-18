@@ -895,17 +895,19 @@ class NihilManager:
         return self.wait_for_vpn(container, process="openvpn")
 
     def _running_vpn_config(self, container) -> Optional[str]:
-        """Return the --config path of the OpenVPN process running in the container, if any."""
+        """Return the config path of the VPN running in the container (OpenVPN or WireGuard), if any."""
         try:
             exit_code, output = container.exec_run(["pgrep", "-a", "-x", "openvpn"])
+            if exit_code == 0 and output:
+                for line in output.decode("utf-8", errors="replace").splitlines():
+                    args = line.split()
+                    if "--config" in args[:-1]:
+                        return args[args.index("--config") + 1]
+            for config in (WIREGUARD_CONFIG, "/tmp/nihil_vpn.conf"):
+                if container.exec_run(["ip", "link", "show", Path(config).stem])[0] == 0:
+                    return config
         except Exception:
             return None
-        if exit_code != 0 or not output:
-            return None
-        for line in output.decode("utf-8", errors="replace").splitlines():
-            args = line.split()
-            if "--config" in args[:-1]:
-                return args[args.index("--config") + 1]
         return None
 
     def _container_file_digest(self, container, path: str) -> Optional[str]:

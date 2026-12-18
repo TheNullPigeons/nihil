@@ -215,7 +215,7 @@ def test_upgrade_checks_vpn_before_opening_shell(controller, vpn_flag, status, s
         controller.manager.exec_in_container.assert_not_called()
 
 
-def _vpn_container(cid, name, digest, running_config="/opt/nihil/vpn/client.ovpn", tun=True):
+def _vpn_container(cid, name, digest, running_config="/opt/nihil/vpn/client.ovpn", tun=True, wg_iface=None):
     container = MagicMock()
     container.id, container.name = cid, name
     container.attrs = {"HostConfig": {"Devices": [{"PathOnHost": "/dev/net/tun"}] if tun else None}}
@@ -227,6 +227,8 @@ def _vpn_container(cid, name, digest, running_config="/opt/nihil/vpn/client.ovpn
             return 0, f"42 openvpn --log-append /var/log/nihil/vpn.log --config {running_config}\n".encode()
         if cmd[0] == "sha256sum":
             return (0, f"{digest}  {cmd[1]}\n".encode()) if digest else (1, b"")
+        if cmd[0] == "ip":
+            return (0, b"") if cmd[-1] == wg_iface else (1, b"")
         return 0, b""
 
     container.exec_run.side_effect = exec_run
@@ -395,3 +397,17 @@ def test_failed_vpn_prints_log_tail(capsys):
 
     assert "tun0" in ctrl.formatter.warning.call_args.args[0]
     assert "AUTH_FAILED" in capsys.readouterr().out
+
+
+def test_running_vpn_sessions_include_wireguard_tunnels():
+    manager = object.__new__(NihilManager)
+    containers = [
+        _vpn_container("a", "wg-box", "k1", running_config=None, wg_iface="wg0"),
+        _vpn_container("b", "session-box", "k2", running_config=None, wg_iface="nihil_vpn"),
+        _vpn_container("c", "idle", "k3", running_config=None),
+    ]
+    manager.list_containers = MagicMock(return_value=containers)
+
+    assert manager.running_vpn_sessions() == [("wg-box", "k1"), ("session-box", "k2")]
+    sha_calls = [c.args[0] for c in containers[0].exec_run.call_args_list if c.args[0][0] == "sha256sum"]
+    assert sha_calls == [["sha256sum", "/opt/nihil/vpn/wg0.conf"]]
