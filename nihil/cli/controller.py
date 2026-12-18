@@ -420,8 +420,10 @@ class NihilController:
                 continue
             if field == "env":
                 args.env = [*(value or []), *(args.env or [])]
-            elif field == "browser_ui_resolution" and args.browser_ui_resolution_explicit:
-                continue
+            elif field == "browser_ui_resolution":
+                # The parser always fills a default, so only an explicit flag may win over the preset.
+                if not args.browser_ui_resolution_explicit:
+                    args.browser_ui_resolution = value
             elif field in {"workspace", "workspace_here"}:
                 if args.workspace is None and args.workspace_here is None:
                     setattr(args, field, value)
@@ -479,7 +481,11 @@ class NihilController:
         if getattr(args, "systemd", None) is None:
             # The config default only shapes new containers; existing ones keep their mode.
             args.systemd = not container_existed and getattr(config, "default_systemd", False)
-        for field in ("browser_ui", "tmux", "zellij", "no_shell"):
+        if getattr(args, "browser_ui", None) is None:
+            args.browser_ui = getattr(config, "default_browser_ui", False)
+        if not getattr(args, "browser_ui_resolution_explicit", False) and not preset_options.get("browser_ui_resolution"):
+            args.browser_ui_resolution = getattr(config, "default_browser_ui_resolution", "1280x720")
+        for field in ("tmux", "zellij", "no_shell"):
             if getattr(args, field, None) is None:
                 setattr(args, field, False)
 
@@ -2019,6 +2025,8 @@ class NihilController:
             table.add_row("[bold]container_defaults.privileged[/]", "[green]yes[/]" if cfg.default_privileged else "[red]no[/]")
             table.add_row("[bold]container_defaults.systemd[/]", "[green]yes[/]" if cfg.default_systemd else "[red]no[/]")
             table.add_row("[bold]container_defaults.image[/]", cfg.default_image or "[dim]ask[/]")
+            table.add_row("[bold]container_defaults.browser_ui[/]", "[green]yes[/]" if cfg.default_browser_ui else "[red]no[/]")
+            table.add_row("[bold]container_defaults.browser_ui_resolution[/]", cfg.default_browser_ui_resolution)
             table.add_row("[bold]shell.default_shell[/]", cfg.default_shell)
             table.add_row("[bold]shell.logging.always_enable[/]", "[green]yes[/]" if cfg.logging_always_enable else "[red]no[/]")
             table.add_row("[bold]shell.logging.method[/]", cfg.logging_method)

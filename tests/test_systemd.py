@@ -269,3 +269,42 @@ def test_config_default_image_skips_prompt(start_controller, monkeypatch, argv, 
     monkeypatch.setattr("rich.prompt.IntPrompt.ask", MagicMock(side_effect=AssertionError("prompted")))
     start_controller._cmd_start(create_parser().parse_args(["start", "lab", "--no-shell"] + argv))
     assert start_controller.manager.create_container.call_args.kwargs["image"] == f"img/{expected}"
+
+
+def test_config_default_browser_ui(tmp_path, monkeypatch):
+    from nihil.config.user_config import NihilConfig
+    cfg = tmp_path / "config.yml"
+    monkeypatch.setattr("nihil.config.user_config.CONFIG_FILE", cfg)
+    cfg.write_text("container_defaults:\n  privileged: false\n")
+    assert (NihilConfig().default_browser_ui, NihilConfig().default_browser_ui_resolution) == (False, "1280x720")
+    cfg.write_text("container_defaults:\n  browser_ui: true\n  browser_ui_resolution: 1920x1080\n")
+    assert (NihilConfig().default_browser_ui, NihilConfig().default_browser_ui_resolution) == (True, "1920x1080")
+    cfg.write_text("container_defaults:\n  browser_ui_resolution: 800x600\n")
+    assert NihilConfig().default_browser_ui_resolution == "1280x720"
+
+
+@pytest.mark.parametrize("argv, enabled, resolution", [
+    ([], True, "1920x1080"),
+    (["--no-browser-ui"], False, None),
+    (["--browser-ui-resolution", "2560x1440"], True, "2560x1440"),
+])
+def test_config_default_browser_ui_applies_to_new_containers(start_controller, argv, enabled, resolution):
+    start_controller.config.default_browser_ui = True
+    start_controller.config.default_browser_ui_resolution = "1920x1080"
+    start_controller.manager.get_container.return_value = None
+    start_controller._cmd_start(create_parser().parse_args(["start", "lab", "--image", "full", "--no-shell"] + argv))
+    kwargs = start_controller.manager.create_container.call_args.kwargs
+    assert (kwargs["browser_ui"], kwargs["browser_ui_resolution"]) == (enabled, resolution)
+
+
+def test_preset_browser_ui_resolution_beats_config(start_controller):
+    preset = {"browser_ui_resolution": "2560x1440"}
+    start_controller.config.default_browser_ui_resolution = "1920x1080"
+    start_controller.manager.get_container.return_value = None
+
+    def resolve(args, *_):
+        NihilController._apply_preset_options(args, preset)
+        return start_controller.config, preset, None
+    start_controller._resolve_start_preset = resolve
+    start_controller._cmd_start(create_parser().parse_args(["start", "lab", "--image", "full", "--no-shell", "--browser-ui"]))
+    assert start_controller.manager.create_container.call_args.kwargs["browser_ui_resolution"] == "2560x1440"

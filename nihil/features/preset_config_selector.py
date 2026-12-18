@@ -15,6 +15,8 @@ from textual.widgets import DataTable, Footer, Header, Input, Static
 _CONFIG_INFO = {
     "network.default_network": ("Default container network.", "host | docker | nat | disabled"),
     "container_defaults.privileged": ("Enable Docker privileged mode by default for new containers.", "true | false"),
+    "container_defaults.browser_ui": ("Enable the browser-based desktop by default in new containers.", "true | false"),
+    "container_defaults.browser_ui_resolution": ("Default browser desktop resolution for new containers.", "1280x720 | 1920x1080 | 2560x1440"),
     "container_defaults.image": ("Image variant for new containers.", "full | ad | web | defender | mobile | local variant | null (ask)"),
     "container_defaults.systemd": ("Run systemd as PID 1 by default in new containers (Docker 28+, cgroup v2).", "true | false"),
     "workspace.default_path": ("Host path mounted at /workspace by default.", "path | null"),
@@ -68,6 +70,7 @@ _CONTAINER_INFO = {
 }
 
 _ENUMS = {
+    "container_defaults.browser_ui_resolution": ("1280x720", "1920x1080", "2560x1440"),
     "network.default_network": ("host", "docker", "nat", "disabled"),
     "shell.default_shell": ("zsh", "bash", "tmux", "zellij"),
     "shell.logging.method": ("asciinema", "script"),
