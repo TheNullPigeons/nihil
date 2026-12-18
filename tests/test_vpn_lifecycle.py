@@ -152,7 +152,7 @@ def test_legacy_session_waits_for_entrypoint_before_replacement(controller, tmp_
     assert controller._cmd_start(args) == (0 if ready else 1)
     controller.manager.wait_for_vpn.assert_called_once_with(container)
     if ready:
-        container.exec_run.assert_called_once_with(["killall", "openvpn"])
+        controller.manager.stop_vpn.assert_called_once_with(container)
         controller._start_vpn_with_feedback.assert_called_once()
     else:
         container.exec_run.assert_not_called()
@@ -245,6 +245,7 @@ def test_start_vpn_warns_on_conflicting_config(conflicts):
     ctrl.manager = MagicMock()
     ctrl.manager.find_vpn_conflicts.return_value = conflicts
     ctrl.manager.start_vpn.return_value = True
+    ctrl.manager.managed_vpn_config.return_value = "/opt/nihil/vpn/client.ovpn"
     ctrl._loading = MagicMock()
     container = MagicMock()
 
@@ -255,3 +256,64 @@ def test_start_vpn_warns_on_conflicting_config(conflicts):
     if conflicts:
         assert "other" in ctrl.formatter.warning.call_args.args[0]
     ctrl.manager.start_vpn.assert_called_once()
+
+
+def _wg_container():
+    container = MagicMock()
+    container.attrs = {"Config": {"Env": ["NIHIL_VPN=managed", "NIHIL_VPN_TYPE=wireguard"]}}
+    container.exec_run.return_value = (0, b"")
+    return container
+
+
+def test_start_vpn_wireguard_runs_wg_quick_and_waits_for_its_interface():
+    manager = object.__new__(NihilManager)
+    container = _wg_container()
+    manager.wait_for_vpn = MagicMock(return_value=True)
+
+    assert manager.start_vpn(container, config_path="/tmp/nihil_vpn.conf") is True
+
+    commands = [c.args[0] for c in container.exec_run.call_args_list]
+    up = [cmd for cmd in commands if cmd[:2] == ["sh", "-c"] and "wg-quick up" in cmd[2]]
+    assert len(up) == 1 and up[0][3:] == ["sh", "/tmp/nihil_vpn.conf"]
+    assert not any(cmd[0] == "openvpn" for cmd in commands)
+    manager.wait_for_vpn.assert_called_once_with(container, interface="nihil_vpn")
+
+
+def test_wait_for_vpn_defaults_to_managed_wireguard_interface():
+    manager = object.__new__(NihilManager)
+    container = _wg_container()
+
+    assert manager.wait_for_vpn(container, timeout=1) is True
+    assert container.exec_run.call_args.args[0][-1] == "wg0"
+
+
+def test_start_vpn_with_feedback_ignores_auth_for_wireguard():
+    ctrl = object.__new__(NihilController)
+    ctrl.formatter = MagicMock()
+    ctrl.manager = MagicMock()
+    ctrl.manager.find_vpn_conflicts.return_value = []
+    ctrl.manager.managed_vpn_config.return_value = "/opt/nihil/vpn/wg0.conf"
+    ctrl._loading = MagicMock()
+    container = MagicMock()
+
+    ctrl._start_vpn_with_feedback(container, auth=("alice", "secret"))
+
+    ctrl.manager.start_vpn.assert_called_once_with(container, config_path="/opt/nihil/vpn/wg0.conf", auth=None)
+    assert "WireGuard" in ctrl.formatter.warning.call_args_list[0].args[0]
+
+
+def test_session_wireguard_copies_conf_and_tears_down_with_wg_quick(controller, tmp_path):
+    vpn = tmp_path / "htb.conf"
+    vpn.write_text("[Interface]\n")
+    container = controller.manager.get_container.return_value
+    container.attrs["Config"]["Env"] = []
+    controller.manager.container_has_tun.return_value = True
+    controller.manager.copy_file_into_container.return_value = True
+    args = create_parser().parse_args(["start", "box", "--vpn", str(vpn)])
+
+    assert controller._cmd_start(args) == 0
+    controller.manager.copy_file_into_container.assert_called_once_with(container, str(vpn.resolve()), "/tmp/nihil_vpn.conf")
+    controller.manager.stop_vpn.assert_called_once_with(container)
+    controller._start_vpn_with_feedback.assert_called_once()
+    shell = controller.manager.exec_in_container.call_args.args[1]
+    assert "wg-quick down" in shell and "sh /tmp/nihil_vpn.conf >/dev/null" in shell

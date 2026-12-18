@@ -89,7 +89,7 @@ def _add_start_options(parser: argparse.ArgumentParser) -> None:
     scripts.add_argument("--script", action="store_true", help="Choose startup scripts interactively.")
     scripts.add_argument("--startup-script", action="append", default=None, metavar="NAME", help="Run this startup script (repeatable; use for non-interactive selection).")
     vpn = parser.add_mutually_exclusive_group()
-    vpn.add_argument("--vpn", nargs="?", const=True, metavar="FILE", default=None, help="Start the container with OpenVPN. With FILE, use that .ovpn file; without FILE, use ~/.nihil/vpn/client.ovpn or the only .ovpn in ~/.nihil/vpn.")
+    vpn.add_argument("--vpn", nargs="?", const=True, metavar="FILE", default=None, help="Start the container with a VPN: OpenVPN for a .ovpn file, WireGuard for a .conf file. Without FILE, use ~/.nihil/vpn/client.ovpn or the only config in ~/.nihil/vpn.")
     vpn.add_argument("--no-vpn", dest="vpn", action="store_false", help="Disable VPN")
     parser.add_argument("--env", "-e", action="append", metavar="KEY[=VALUE]", default=None, help="Set an environment variable in the container (repeatable). Without VALUE, forwards the value from the host environment.")
     x11 = parser.add_mutually_exclusive_group()

@@ -350,8 +350,26 @@ class TestNihilManager:
         assert config["volumes"][str(vpn_file.resolve())]["bind"] == "/opt/nihil/vpn/client.ovpn"
         assert config["volumes"][str(vpn_file.resolve())]["mode"] == "ro"
         assert config["environment"]["NIHIL_VPN"] == "managed"
+        assert "NIHIL_VPN_TYPE" not in config["environment"]
         assert config["cap_add"] == ["NET_ADMIN"]
         assert config["devices"] == ["/dev/net/tun"]
+
+    def test_create_container_with_wireguard(self, mock_docker_client, tmp_path):
+        """Un .conf est monté comme config WireGuard (interface wg0)."""
+        vpn_file = tmp_path / "htb.conf"
+        vpn_file.write_text("[Interface]\n", encoding="utf-8")
+        mock_docker_client.containers.create.return_value = MagicMock()
+        mock_docker_client.images.get.return_value = MagicMock()
+
+        with patch('nihil.manager.manager.docker.from_env', return_value=mock_docker_client):
+            with patch('nihil.manager.manager.ensure_filesystem'):
+                NihilManager().create_container("wg", vpn=True, vpn_config_path=str(vpn_file))
+
+        config = mock_docker_client.containers.create.call_args.kwargs
+        assert config["volumes"][str(vpn_file.resolve())]["bind"] == "/opt/nihil/vpn/wg0.conf"
+        assert config["environment"]["NIHIL_VPN_TYPE"] == "wireguard"
+        assert config["sysctls"] == {"net.ipv4.conf.all.src_valid_mark": "1"}
+        assert config["cap_add"] == ["NET_ADMIN"]
 
     def test_create_container_with_vpn_never_uses_host_network(self, mock_docker_client, tmp_path):
         """Le VPN doit rester isolé du namespace réseau de l'hôte."""
@@ -387,6 +405,7 @@ class TestNihilManager:
             "ports": {},
             "cap_add": ["NET_ADMIN"],
             "devices": ["/dev/net/tun"],
+            "sysctls": {"net.ipv4.conf.all.src_valid_mark": "1"},
         }
 
         with patch('nihil.manager.manager.docker.from_env', return_value=mock_docker_client):
@@ -396,6 +415,7 @@ class TestNihilManager:
 
         config = mock_docker_client.containers.create.call_args.kwargs
         assert config["network_mode"] == "bridge"
+        assert config["sysctls"] == {"net.ipv4.conf.all.src_valid_mark": "1"}
 
     def test_refresh_display_forwarding_removes_legacy_display_mounts(self, mock_docker_client):
         """An upgrade must discard stale X11/Wayland state while preserving other mounts."""

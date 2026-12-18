@@ -356,7 +356,7 @@ class NihilDoctor:
                 ))
         # Mirrors how `nihil start --vpn` picks a config when no file is given.
         vpn_dir = NIHIL_HOME / "vpn"
-        configs = sorted(vpn_dir.glob("*.ovpn")) if vpn_dir.is_dir() else []
+        configs = sorted([*vpn_dir.glob("*.ovpn"), *vpn_dir.glob("*.conf")]) if vpn_dir.is_dir() else []
         for index, config in enumerate(configs, 1):
             if config.name != "client.ovpn":
                 self._sensitive[config.name] = f"<vpn-config-{index}>"

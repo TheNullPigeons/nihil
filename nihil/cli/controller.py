@@ -25,6 +25,7 @@ from nihil.features.browser_ui import (
     is_page_ready as browser_ui_is_page_ready,
 )
 from nihil.manager import NihilManager
+from nihil.manager.manager import WIREGUARD_DOWN, is_wireguard_config
 from nihil.cli.parser import create_parser
 from nihil.console import NihilFormatter, print_compact_banner
 from nihil.exceptions import NihilError
@@ -151,15 +152,15 @@ class NihilController:
         if default_file.is_file():
             return str(default_file.resolve())
 
-        configs = sorted(vpn_dir.glob("*.ovpn"))
+        configs = sorted([*vpn_dir.glob("*.ovpn"), *vpn_dir.glob("*.conf")])
         if len(configs) == 1:
             return str(configs[0].resolve())
         if not configs:
             raise FileNotFoundError(
-                f"No VPN config found in {vpn_dir}. Add client.ovpn there or run: nihil start <name> --vpn /path/to/client.ovpn"
+                f"No VPN config found in {vpn_dir}. Add client.ovpn (or a WireGuard .conf) there or run: nihil start <name> --vpn /path/to/config"
             )
         raise ValueError(
-            f"Multiple VPN configs found in {vpn_dir}. Use: nihil start <name> --vpn /path/to/client.ovpn"
+            f"Multiple VPN configs found in {vpn_dir}. Use: nihil start <name> --vpn /path/to/config"
         )
 
     def _apply_vpn_network_policy(self, args, explicit_network: bool) -> bool:
@@ -167,7 +168,7 @@ class NihilController:
             return True
         if explicit_network:
             print(self.formatter.error(
-                "VPN cannot be used with --network host because OpenVPN would modify the host network namespace. "
+                "VPN cannot be used with --network host because the VPN would modify the host network namespace. "
                 "Use --network docker or omit --network."
             ), file=sys.stderr)
             return False
@@ -194,9 +195,15 @@ class NihilController:
             raise ValueError("VPN user and password cannot contain newlines.")
         return user, password
 
-    def _start_vpn_with_feedback(self, container, config_path: str = "/opt/nihil/vpn/client.ovpn",
+    def _start_vpn_with_feedback(self, container, config_path: Optional[str] = None,
                                  auth: Optional[Tuple[str, str]] = None) -> None:
-        """Start OpenVPN inside the container and wait for the tunnel with a visual spinner."""
+        """Start the VPN inside the container and wait for the tunnel with a visual spinner."""
+        config_path = config_path or self.manager.managed_vpn_config(container)
+        wireguard = is_wireguard_config(config_path)
+        if wireguard and auth:
+            print(self.formatter.warning("--vpn-user/--vpn-pass only apply to OpenVPN; ignored for this WireGuard config."))
+            auth = None
+        name, interface = ("WireGuard", Path(config_path).stem) if wireguard else ("OpenVPN", "tun0")
         conflicts = self.manager.find_vpn_conflicts(container, config_path)
         if conflicts:
             print(self.formatter.warning(
@@ -205,19 +212,19 @@ class NihilController:
                 "Stop the other container or use a different config."
             ))
         try:
-            with self._loading("Starting OpenVPN and waiting for tunnel (tun0)..."):
+            with self._loading(f"Starting {name} and waiting for tunnel ({interface})..."):
                 connected = self.manager.start_vpn(container, config_path=config_path, auth=auth)
             if connected:
                 print(self.formatter.success("VPN tunnel established."))
             else:
                 print(self.formatter.warning(
                     "VPN tunnel did not come up within the timeout. "
-                    "OpenVPN may still be connecting in background; "
-                    "check with 'ip a show tun0' or 'cat /var/log/nihil/vpn.log' inside the container."
+                    f"{name} may still be connecting in background; "
+                    f"check with 'ip a show {interface}' or 'cat /var/log/nihil/vpn.log' inside the container."
                 ))
         except KeyboardInterrupt:
             print(self.formatter.warning(
-                "Skipping VPN wait (Ctrl+C). OpenVPN is still starting in background."
+                f"Skipping VPN wait (Ctrl+C). {name} is still starting in background."
             ))
 
     def run(self, args: Optional[list] = None) -> int:
@@ -519,7 +526,7 @@ class NihilController:
                 ))
             if getattr(args, "vpn", None) and self._container_uses_host_network(container):
                 print(self.formatter.error(
-                    "This existing container uses host networking. VPN is refused because OpenVPN would modify the host network namespace. "
+                    "This existing container uses host networking. VPN is refused because the VPN would modify the host network namespace. "
                     f"Recreate it with VPN support, e.g.: nihil remove {container_name} && nihil start {container_name} --vpn"
                 ))
                 return 1
@@ -709,12 +716,16 @@ class NihilController:
                         if not legacy_ready:
                             print(self.formatter.error("Legacy VPN is not ready; refusing to start a competing OpenVPN process. Retry after startup completes."))
                             return 1
-                    if self.manager.copy_file_into_container(container, str(vpn_file), "/tmp/nihil_vpn.ovpn"):
-                        container.exec_run(["killall", "openvpn"])
-                        self._start_vpn_with_feedback(container, config_path="/tmp/nihil_vpn.ovpn", auth=vpn_auth)
-                        command = f"sh -c {shlex.quote(command + '; killall openvpn >/dev/null 2>&1')}"
+                    wireguard = is_wireguard_config(vpn_file.name)
+                    session_path = "/tmp/nihil_vpn.conf" if wireguard else "/tmp/nihil_vpn.ovpn"
+                    if self.manager.copy_file_into_container(container, str(vpn_file), session_path):
+                        self.manager.stop_vpn(container)
+                        self._start_vpn_with_feedback(container, config_path=session_path, auth=vpn_auth)
+                        teardown = (f"sh -c {shlex.quote(WIREGUARD_DOWN)} sh {session_path}"
+                                    if wireguard else "killall openvpn")
+                        command = f"sh -c {shlex.quote(command + f'; {teardown} >/dev/null 2>&1')}"
                     else:
-                        print(self.formatter.warning("Could not copy VPN config into container. Start OpenVPN manually if needed."))
+                        print(self.formatter.warning("Could not copy VPN config into container. Start the VPN manually if needed."))
                 else:
                     print(self.formatter.warning(f"VPN file not found: {vpn_file}"))
         if not args.no_shell:

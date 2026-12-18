@@ -35,6 +35,44 @@ from nihil.exceptions import (
 
 
 VPN_AUTH_PATH = "/tmp/nihil_vpn_auth"
+OPENVPN_CONFIG = "/opt/nihil/vpn/client.ovpn"
+# wg-quick names the interface after the file: this one comes up as wg0.
+WIREGUARD_CONFIG = "/opt/nihil/vpn/wg0.conf"
+
+
+def is_wireguard_config(path: str) -> bool:
+    """WireGuard configs are .conf files; anything else is handed to OpenVPN."""
+    return str(path).lower().endswith(".conf")
+
+
+# wg-quick hands DNS= to resolvconf, which cannot manage Docker's bind-mounted
+# /etc/resolv.conf and makes wg-quick tear the tunnel down. So DNS= is stripped
+# and applied here, with a backup restored by WIREGUARD_DOWN. Arg: config path.
+WIREGUARD_UP = r"""
+src="$1"; iface=$(basename "$src" .conf); dir=/tmp/nihil-wg
+mkdir -p -m 700 "$dir"
+grep -viE '^[[:space:]]*DNS[[:space:]]*=' "$src" > "$dir/$iface.conf" || exit 1
+chmod 600 "$dir/$iface.conf"
+wg-quick up "$dir/$iface.conf" || exit 1
+dns=$(sed -nE 's/^[[:space:]]*DNS[[:space:]]*=[[:space:]]*//Ip' "$src" | tr ',' ' ')
+[ -n "$dns" ] || exit 0
+[ -f /etc/resolv.conf.nihil-vpn ] || cp /etc/resolv.conf /etc/resolv.conf.nihil-vpn
+search=""
+for x in $dns; do
+    case "$x" in *[!0-9a-fA-F:.]*) search="$search $x" ;; *) echo "nameserver $x" ;; esac
+done > /tmp/nihil-wg/resolv.conf
+if [ -n "$search" ]; then echo "search$search" >> /tmp/nihil-wg/resolv.conf; fi
+cat /tmp/nihil-wg/resolv.conf > /etc/resolv.conf
+"""
+
+WIREGUARD_DOWN = r"""
+iface=$(basename "$1" .conf)
+ip link show "$iface" >/dev/null 2>&1 && wg-quick down "/tmp/nihil-wg/$iface.conf"
+if [ -f /etc/resolv.conf.nihil-vpn ]; then
+    cat /etc/resolv.conf.nihil-vpn > /etc/resolv.conf && rm -f /etc/resolv.conf.nihil-vpn
+fi
+true
+"""
 
 
 class NihilManager:
@@ -389,9 +427,13 @@ class NihilManager:
                 )
             if "volumes" not in container_config:
                 container_config["volumes"] = {}
-            container_config["volumes"][str(vpn_file)] = {"bind": "/opt/nihil/vpn/client.ovpn", "mode": "ro"}
+            wireguard = is_wireguard_config(vpn_file.name)
+            target = WIREGUARD_CONFIG if wireguard else OPENVPN_CONFIG
+            container_config["volumes"][str(vpn_file)] = {"bind": target, "mode": "ro"}
             container_config["environment"] = self._env_as_dict(container_config.get("environment"))
             container_config["environment"]["NIHIL_VPN"] = "managed"
+            if wireguard:
+                container_config["environment"]["NIHIL_VPN_TYPE"] = "wireguard"
         if enable_x11:
             from nihil.utils.platform_info import get_host_os, HostOS
             _host_os = get_host_os()
@@ -462,6 +504,8 @@ class NihilManager:
         if vpn and vpn_config_path:
             container_config["cap_add"] = ["NET_ADMIN"]
             container_config["devices"] = ["/dev/net/tun"]
+            # wg-quick sets this for full-tunnel configs, but /proc/sys is read-only in a container.
+            container_config["sysctls"] = {"net.ipv4.conf.all.src_valid_mark": "1"}
         if browser_ui:
             if browser_ui_port is None:
                 used_ports = self.get_used_browser_ui_ports()
@@ -809,17 +853,31 @@ class NihilManager:
         except Exception:
             return False
 
-    def start_vpn(self, container, config_path: str = "/opt/nihil/vpn/client.ovpn",
+    def stop_vpn(self, container) -> None:
+        """Bring down every tunnel nihil may have started, so only one VPN runs at a time."""
+        container.exec_run(["killall", "openvpn"])
+        for config in (WIREGUARD_CONFIG, "/tmp/nihil_vpn.conf"):
+            container.exec_run(["sh", "-c", WIREGUARD_DOWN, "sh", config])
+
+    def managed_vpn_config(self, container) -> str:
+        """Path of the VPN config nihil mounted when the container was created."""
+        env = container.attrs.get("Config", {}).get("Env") or []
+        return WIREGUARD_CONFIG if "NIHIL_VPN_TYPE=wireguard" in env else OPENVPN_CONFIG
+
+    def start_vpn(self, container, config_path: str = OPENVPN_CONFIG,
                   auth: Optional[Tuple[str, str]] = None) -> bool:
-        """Start OpenVPN inside the container and wait for the tunnel.
+        """Start the VPN inside the container and wait for the tunnel.
 
         auth is a (user, password) pair passed to OpenVPN with --auth-user-pass.
         """
         env = container.attrs.get("Config", {}).get("Env") or []
         # Legacy entrypoints still own startup, even when their setup is slow.
-        if "NIHIL_VPN=1" in env and config_path == "/opt/nihil/vpn/client.ovpn":
+        if "NIHIL_VPN=1" in env and config_path == OPENVPN_CONFIG:
             return self.wait_for_vpn(container)
         container.exec_run(["mkdir", "-p", "/var/log/nihil"])
+        if is_wireguard_config(config_path):
+            container.exec_run(["sh", "-c", "{" + WIREGUARD_UP + "} >>/var/log/nihil/vpn.log 2>&1", "sh", config_path])
+            return self.wait_for_vpn(container, interface=Path(config_path).stem)
         command = ["openvpn", "--log-append", "/var/log/nihil/vpn.log", "--config", config_path]
         if auth:
             user, password = auth
@@ -884,13 +942,16 @@ class NihilManager:
                 sessions.append((container.name, digest))
         return sessions
 
-    def wait_for_vpn(self, container, timeout: int = 30) -> bool:
-        """Wait for tun0 to come up inside the container."""
+    def wait_for_vpn(self, container, timeout: int = 30, interface: Optional[str] = None) -> bool:
+        """Wait for the VPN interface (tun0, or the managed WireGuard one) to come up."""
+        if interface is None:
+            config = self.managed_vpn_config(container)
+            interface = Path(config).stem if is_wireguard_config(config) else "tun0"
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             try:
                 exit_code, _ = container.exec_run(
-                    ["sh", "-c", "ip link show tun0 2>/dev/null | grep -q UP"]
+                    ["sh", "-c", 'ip link show "$1" 2>/dev/null | grep -q UP', "sh", interface]
                 )
                 if exit_code == 0:
                     return True
@@ -1124,6 +1185,7 @@ class NihilManager:
             "security_opt": host_config.get("SecurityOpt"),
             "tmpfs": host_config.get("Tmpfs"),
             "cgroupns": host_config.get("CgroupnsMode"),
+            "sysctls": host_config.get("Sysctls"),
         }
 
     def refresh_display_forwarding(
@@ -1240,7 +1302,7 @@ class NihilManager:
             container_config["cap_add"] = snapshot["cap_add"]
         if snapshot["devices"]:
             container_config["devices"] = snapshot["devices"]
-        for key in ("command", "entrypoint", "stop_signal", "security_opt", "tmpfs", "cgroupns"):
+        for key in ("command", "entrypoint", "stop_signal", "security_opt", "tmpfs", "cgroupns", "sysctls"):
             if snapshot.get(key) is not None:
                 container_config[key] = snapshot[key]
         if snapshot.get("systemd"):
