@@ -359,7 +359,9 @@ def test_container_recap_shows_vpn_type(env, expected, capsys):
 
     ctrl._print_container_info(container, SimpleNamespace(vpn=None))
 
-    assert expected in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert expected in out
+    assert "NIHIL_VPN_TYPE" not in out
 
 
 def test_wait_for_vpn_stops_as_soon_as_openvpn_dies(monkeypatch):

@@ -904,7 +904,7 @@ class NihilController:
             browser_ui_display = "[red]Disabled[/]"
         # Env vars nihil sets internally (VPN, X11/Wayland, browser UI...): not what --env is about.
         internal_env_keys = {
-            "NIHIL_VPN", "DISPLAY", "NIHIL_X_MODE", "XAUTHORITY",
+            "NIHIL_VPN", "NIHIL_VPN_TYPE", "DISPLAY", "NIHIL_X_MODE", "XAUTHORITY",
             "_JAVA_AWT_WM_NONREPARENTING", "QT_X11_NO_MITSHM",
             "XDG_RUNTIME_DIR", "WAYLAND_DISPLAY", "NIHIL_WAYLAND",
             "NIHIL_BROWSER_UI", "NIHIL_BROWSER_UI_PORT",
