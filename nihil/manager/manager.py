@@ -59,7 +59,7 @@ dns=$(sed -nE 's/^[[:space:]]*DNS[[:space:]]*=[[:space:]]*//Ip' "$src" | tr ',' 
 [ -f /etc/resolv.conf.nihil-vpn ] || cp /etc/resolv.conf /etc/resolv.conf.nihil-vpn
 search=""
 for x in $dns; do
-    case "$x" in *[!0-9a-fA-F:.]*) search="$search $x" ;; *) echo "nameserver $x" ;; esac
+    case "$x" in *:*) echo "nameserver $x" ;; *[!0-9.]*) search="$search $x" ;; *) echo "nameserver $x" ;; esac
 done > /tmp/nihil-wg/resolv.conf
 if [ -n "$search" ]; then echo "search$search" >> /tmp/nihil-wg/resolv.conf; fi
 cat /tmp/nihil-wg/resolv.conf > /etc/resolv.conf

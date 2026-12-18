@@ -434,3 +434,23 @@ def test_container_recap_masks_secret_env_values(capsys):
     assert "TARGET=10.0.0.5" in out
     assert "API_TOKEN=***" in out and "DB_PASSWORD=***" in out and "aws_secret_access_key=***" in out
     assert not any(secret in out for secret in ("tok123", "hunter2", "xyz"))
+
+
+def test_wireguard_up_splits_dns_servers_and_search_domains(tmp_path):
+    """Runs the real WIREGUARD_UP DNS logic with stub wg-quick/cp and a fake resolv.conf."""
+    import subprocess
+    from nihil.manager.manager import WIREGUARD_UP
+    conf = tmp_path / "wg0.conf"
+    conf.write_text("[Interface]\nDNS = 10.0.0.1, fd00::53, cafe.be, corp.local\n")
+    script = (WIREGUARD_UP.replace("/etc/resolv.conf", str(tmp_path / "resolv.conf"))
+              .replace("/tmp/nihil-wg", str(tmp_path / "wg"))
+              .replace("wg-quick up", "true"))
+    (tmp_path / "resolv.conf").write_text("nameserver 127.0.0.11\n")
+
+    subprocess.run(["sh", "-c", script, "sh", str(conf)], check=True)
+
+    assert (tmp_path / "resolv.conf").read_text().splitlines() == [
+        "nameserver 10.0.0.1", "nameserver fd00::53", "search cafe.be corp.local",
+    ]
+    assert "DNS" not in (tmp_path / "wg" / "wg0.conf").read_text()
+    assert (tmp_path / "resolv.conf.nihil-vpn").read_text() == "nameserver 127.0.0.11\n"
