@@ -3173,6 +3173,12 @@ class NihilController:
                 print(self.formatter.error(f"git pull failed (exit {result.returncode})."), file=sys.stderr)
                 if result.stderr.strip():
                     print(result.stderr.strip(), file=sys.stderr)
+                if re.search(r"fast-forward|diverg", result.stderr, re.I):
+                    print(self.formatter.warning(
+                        "Your local catalog and upstream have diverged (for example after upstream history was rewritten). "
+                        f"If you have no local changes to keep: git -C {path} fetch origin && "
+                        f"git -C {path} reset --hard @{{upstream}}"
+                    ), file=sys.stderr)
             return result.returncode
         # Sans --remote, git se cale sur les commits épinglés par nihil-resources.
         sub_args = ["submodule", "update", "--init", "--recursive"]

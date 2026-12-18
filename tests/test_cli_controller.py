@@ -950,3 +950,34 @@ class TestResourcesUpdate:
         submodules = run.call_args_list[1].args[0]
         assert submodules[3:7] == ["submodule", "update", "--init", "--recursive"]
         assert ("--remote" in submodules) is not pinned
+
+
+def test_resources_pull_explains_diverged_history(tmp_path, capsys):
+    """Upstream history rewritten and local edits block the automatic reset: the hint explains the resync."""
+    import subprocess
+    from nihil.cli.controller import NihilController
+
+    def git(*args, cwd=tmp_path):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                       cwd=cwd, check=True, capture_output=True)
+
+    upstream, clone = tmp_path / "upstream", tmp_path / "clone"
+    git("init", "-q", "-b", "main", str(upstream))
+    (upstream / "a").write_text("1")
+    git("add", "a", cwd=upstream)
+    git("commit", "-qm", "one", cwd=upstream)
+    git("clone", "-q", str(upstream), str(clone))
+    git("commit", "-q", "--amend", "-m", "one (rewritten)", cwd=upstream)
+    (clone / "a").write_text("local edit")  # _resources_reset_to_remote refuses to discard it
+
+    controller = object.__new__(NihilController)
+    controller.formatter = MagicMock(error=str, warning=str, info=str)
+    controller._loading = MagicMock()
+
+    assert controller._nihil_resources_pull(clone) != 0
+    hint = capsys.readouterr().err.splitlines()[-1]
+    assert "diverged" in hint
+    git("fetch", "-q", "origin", cwd=clone)
+    git("reset", "-q", "--hard", "@{upstream}", cwd=clone)
+    log = subprocess.run(["git", "log", "--format=%s"], cwd=clone, capture_output=True, text=True).stdout
+    assert log.strip() == "one (rewritten)"
