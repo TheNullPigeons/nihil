@@ -23,6 +23,7 @@ _DEFAULT_CONFIG: dict = {
     "container_defaults": {
         "privileged": False,
         "systemd": False,
+        "image": None,  # None = ask at creation
     },
     "shell": {
         "default_shell": "zsh",  # zsh | bash | tmux | zellij
@@ -75,6 +76,7 @@ _CONFIG_COMMENT = """\
 # workspace.default_path      : absolute path used as default workspace (null = disabled)
 # container_defaults.privileged: enable Docker privileged mode for new containers
 # container_defaults.systemd  : run systemd as PID 1 in new containers (Docker 28+, cgroup v2)
+# container_defaults.image    : image variant for new containers, e.g. full | ad | web (null = ask)
 # shell.default_shell         : zsh | bash | tmux | zellij
 # shell.logging.always_enable : always record shell sessions with asciinema
 # shell.logging.method        : asciinema | script
@@ -197,6 +199,10 @@ class NihilConfig:
     @property
     def default_systemd(self) -> bool:
         return bool(self._get("container_defaults", "systemd"))
+
+    @property
+    def default_image(self) -> Optional[str]:
+        return self._get("container_defaults", "image") or None
 
     # ------------------------------------------------------------------
     # Propriétés: shell

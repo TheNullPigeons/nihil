@@ -15,6 +15,7 @@ from textual.widgets import DataTable, Footer, Header, Input, Static
 _CONFIG_INFO = {
     "network.default_network": ("Default container network.", "host | docker | nat | disabled"),
     "container_defaults.privileged": ("Enable Docker privileged mode by default for new containers.", "true | false"),
+    "container_defaults.image": ("Image variant for new containers.", "full | ad | web | defender | mobile | local variant | null (ask)"),
     "container_defaults.systemd": ("Run systemd as PID 1 by default in new containers (Docker 28+, cgroup v2).", "true | false"),
     "workspace.default_path": ("Host path mounted at /workspace by default.", "path | null"),
     "shell.default_shell": ("Shell opened in the container.", "zsh | bash | tmux | zellij"),
@@ -80,7 +81,7 @@ _CONTAINER_CYCLE_VALUES = {
     "browser_ui_resolution": ("1280x720", "1920x1080", "2560x1440"),
 }
 _STRING_OR_NULL = {
-    "workspace.default_path", "build.images_path", "image_sources.personal_path",
+    "container_defaults.image", "workspace.default_path", "build.images_path", "image_sources.personal_path",
     "image_sources.personal_repo", "image_sources.personal_branch",
 }
 _BOOLEAN_CONTAINER_FIELDS = {

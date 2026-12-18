@@ -559,7 +559,7 @@ class NihilController:
         else:
             verbose_info(f"Container '{container_name}' doesn't exist. Creating...")
             network_map = {"host": "host", "disabled": "none", "docker": "bridge", "nat": "bridge"}
-            image_arg = args.image
+            image_arg = args.image or getattr(config, "default_image", None)
             if image_arg is None:
                 from rich.console import Console
                 from rich.prompt import IntPrompt
@@ -2018,6 +2018,7 @@ class NihilController:
             table.add_row("[bold]workspace.default_path[/]", str(cfg.default_workspace) if cfg.default_workspace else "[dim]none[/]")
             table.add_row("[bold]container_defaults.privileged[/]", "[green]yes[/]" if cfg.default_privileged else "[red]no[/]")
             table.add_row("[bold]container_defaults.systemd[/]", "[green]yes[/]" if cfg.default_systemd else "[red]no[/]")
+            table.add_row("[bold]container_defaults.image[/]", cfg.default_image or "[dim]ask[/]")
             table.add_row("[bold]shell.default_shell[/]", cfg.default_shell)
             table.add_row("[bold]shell.logging.always_enable[/]", "[green]yes[/]" if cfg.logging_always_enable else "[red]no[/]")
             table.add_row("[bold]shell.logging.method[/]", cfg.logging_method)

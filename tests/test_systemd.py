@@ -249,3 +249,23 @@ def test_preset_systemd_yields_to_explicit_flag(argv, expected):
     args = create_parser().parse_args(["start", "lab"] + argv)
     NihilController._apply_preset_options(args, {"systemd": True})
     assert args.systemd is expected
+
+
+def test_config_default_image(tmp_path, monkeypatch):
+    from nihil.config.user_config import NihilConfig
+    cfg = tmp_path / "config.yml"
+    monkeypatch.setattr("nihil.config.user_config.CONFIG_FILE", cfg)
+    cfg.write_text("container_defaults:\n  privileged: false\n")
+    assert NihilConfig().default_image is None
+    cfg.write_text("container_defaults:\n  image: ad\n")
+    assert NihilConfig().default_image == "ad"
+
+
+@pytest.mark.parametrize("argv, expected", [([], "ad"), (["--image", "web"], "web")])
+def test_config_default_image_skips_prompt(start_controller, monkeypatch, argv, expected):
+    start_controller.config.default_image = "ad"
+    start_controller.manager.get_container.return_value = None
+    start_controller.manager.resolve_image_tag.side_effect = lambda v: f"img/{v}"
+    monkeypatch.setattr("rich.prompt.IntPrompt.ask", MagicMock(side_effect=AssertionError("prompted")))
+    start_controller._cmd_start(create_parser().parse_args(["start", "lab", "--no-shell"] + argv))
+    assert start_controller.manager.create_container.call_args.kwargs["image"] == f"img/{expected}"
