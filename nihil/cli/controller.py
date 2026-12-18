@@ -756,6 +756,7 @@ class NihilController:
                             pass
             if browser_ui_port:
                 ready = False
+                progress = ""
                 loading = self._loading("Starting Browser UI...")
                 with loading:
                     deadline = time.monotonic() + 180
@@ -775,7 +776,12 @@ class NihilController:
                     if verbose:
                         print(self.formatter.success("Browser UI ready."))
                 else:
-                    print(self.formatter.warning("Browser UI may still be starting; open the link from the recap when ready."))
+                    print(self.formatter.warning(
+                        "Browser UI is not ready yet"
+                        + (f" (last step: {progress})" if progress else "")
+                        + "; the first start installs the desktop and can take several minutes. "
+                        f"Follow it with: docker exec {container.name} cat /tmp/nihil_browser_ui_status"
+                    ))
                 session_str = browser_ui_get_session_str(container, container_name)
                 self._print_container_info(container, args, created=not container_existed, browser_ui_session=session_str, update_available=get_update(container))
             verbose_info(f"Connecting to container '{container_name}'...")

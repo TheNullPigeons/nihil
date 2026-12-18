@@ -102,6 +102,26 @@ def test_start_shows_loading_status_while_browser_ui_starts(controller, monkeypa
     status.update.assert_called_once_with("[cyan]Starting Browser UI...[/]")
 
 
+def test_browser_ui_timeout_reports_last_step(controller, monkeypatch):
+    controller.config.default_privileged = False
+    container = controller.manager.get_container.return_value
+    container.name = "box"
+    container.attrs["Config"]["Env"] = ["NIHIL_BROWSER_UI=1", "NIHIL_BROWSER_UI_PORT=6979"]
+    container.exec_run.return_value = (0, b"Installing desktop packages")
+    monkeypatch.setattr("nihil.cli.controller.browser_ui_is_page_ready", lambda port: False)
+    clock = iter(range(0, 1000, 100))
+    monkeypatch.setattr("nihil.cli.controller.time.monotonic", lambda: next(clock))
+    monkeypatch.setattr("nihil.cli.controller.time.sleep", lambda _: None)
+    monkeypatch.setattr(controller, "_loading", MagicMock())
+    monkeypatch.setattr(controller, "_print_container_info", MagicMock())
+
+    assert controller._cmd_start(create_parser().parse_args(["start", "box"])) == 0
+
+    message = controller.formatter.warning.call_args.args[0]
+    assert "Installing desktop packages" in message
+    assert "docker exec box cat /tmp/nihil_browser_ui_status" in message
+
+
 @pytest.fixture
 def controller(monkeypatch):
     ctrl = object.__new__(NihilController)
