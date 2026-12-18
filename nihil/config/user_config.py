@@ -26,6 +26,7 @@ _DEFAULT_CONFIG: dict = {
         "image": None,  # None = ask at creation
         "browser_ui": False,
         "browser_ui_resolution": "1280x720",  # 1280x720 | 1920x1080 | 2560x1440
+        "env": [],  # KEY=VALUE, or KEY to copy the host value
     },
     "shell": {
         "default_shell": "zsh",  # zsh | bash | tmux | zellij
@@ -81,6 +82,7 @@ _CONFIG_COMMENT = """\
 # container_defaults.image    : image variant for new containers, e.g. full | ad | web (null = ask)
 # container_defaults.browser_ui: enable the browser-based desktop in new containers
 # container_defaults.browser_ui_resolution: 1280x720 | 1920x1080 | 2560x1440
+# container_defaults.env      : environment variables for new containers, e.g. [TZ=Europe/Paris, HTTP_PROXY]
 # shell.default_shell         : zsh | bash | tmux | zellij
 # shell.logging.always_enable : always record shell sessions with asciinema
 # shell.logging.method        : asciinema | script
@@ -216,6 +218,11 @@ class NihilConfig:
     def default_browser_ui_resolution(self) -> str:
         value = self._get("container_defaults", "browser_ui_resolution")
         return value if value in ("1280x720", "1920x1080", "2560x1440") else "1280x720"
+
+    @property
+    def default_env(self) -> list[str]:
+        value = self._get("container_defaults", "env")
+        return [str(item) for item in value] if isinstance(value, list) else []
 
     # ------------------------------------------------------------------
     # Propriétés: shell

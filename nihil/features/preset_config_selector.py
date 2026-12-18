@@ -17,6 +17,7 @@ _CONFIG_INFO = {
     "container_defaults.privileged": ("Enable Docker privileged mode by default for new containers.", "true | false"),
     "container_defaults.browser_ui": ("Enable the browser-based desktop by default in new containers.", "true | false"),
     "container_defaults.browser_ui_resolution": ("Default browser desktop resolution for new containers.", "1280x720 | 1920x1080 | 2560x1440"),
+    "container_defaults.env": ("Environment variables for new containers; KEY copies the host value.", "YAML list of KEY=VALUE or KEY strings"),
     "container_defaults.image": ("Image variant for new containers.", "full | ad | web | defender | mobile | local variant | null (ask)"),
     "container_defaults.systemd": ("Run systemd as PID 1 by default in new containers (Docker 28+, cgroup v2).", "true | false"),
     "workspace.default_path": ("Host path mounted at /workspace by default.", "path | null"),
@@ -477,6 +478,8 @@ class PresetConfigEditor(App[tuple[dict, dict] | None]):
                 valid = isinstance(value, bool)
             if path in _ENUMS:
                 valid = isinstance(value, str) and value in _ENUMS[path]
+            if path == "container_defaults.env":
+                valid = isinstance(value, list) and all(isinstance(item, str) for item in value)
         if not valid:
             raise ValueError(f"Invalid value for {scope}.{path}.")
 

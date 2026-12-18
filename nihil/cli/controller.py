@@ -483,6 +483,9 @@ class NihilController:
             args.systemd = not container_existed and getattr(config, "default_systemd", False)
         if getattr(args, "browser_ui", None) is None:
             args.browser_ui = getattr(config, "default_browser_ui", False)
+        if not container_existed:
+            # Config first: for a repeated key, the preset and then --env win.
+            args.env = [*getattr(config, "default_env", []), *(args.env or [])]
         if not getattr(args, "browser_ui_resolution_explicit", False) and not preset_options.get("browser_ui_resolution"):
             args.browser_ui_resolution = getattr(config, "default_browser_ui_resolution", "1280x720")
         for field in ("tmux", "zellij", "no_shell"):
@@ -2027,6 +2030,7 @@ class NihilController:
             table.add_row("[bold]container_defaults.image[/]", cfg.default_image or "[dim]ask[/]")
             table.add_row("[bold]container_defaults.browser_ui[/]", "[green]yes[/]" if cfg.default_browser_ui else "[red]no[/]")
             table.add_row("[bold]container_defaults.browser_ui_resolution[/]", cfg.default_browser_ui_resolution)
+            table.add_row("[bold]container_defaults.env[/]", ", ".join(cfg.default_env) or "[dim]none[/]")
             table.add_row("[bold]shell.default_shell[/]", cfg.default_shell)
             table.add_row("[bold]shell.logging.always_enable[/]", "[green]yes[/]" if cfg.logging_always_enable else "[red]no[/]")
             table.add_row("[bold]shell.logging.method[/]", cfg.logging_method)

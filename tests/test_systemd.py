@@ -308,3 +308,40 @@ def test_preset_browser_ui_resolution_beats_config(start_controller):
     start_controller._resolve_start_preset = resolve
     start_controller._cmd_start(create_parser().parse_args(["start", "lab", "--image", "full", "--no-shell", "--browser-ui"]))
     assert start_controller.manager.create_container.call_args.kwargs["browser_ui_resolution"] == "2560x1440"
+
+
+def test_config_default_env(tmp_path, monkeypatch):
+    from nihil.config.user_config import NihilConfig
+    cfg = tmp_path / "config.yml"
+    monkeypatch.setattr("nihil.config.user_config.CONFIG_FILE", cfg)
+    cfg.write_text("container_defaults:\n  privileged: false\n")
+    assert NihilConfig().default_env == []
+    cfg.write_text("container_defaults:\n  env: [TZ=UTC, HTTP_PROXY]\n")
+    assert NihilConfig().default_env == ["TZ=UTC", "HTTP_PROXY"]
+    cfg.write_text("container_defaults:\n  env: TZ=UTC\n")
+    assert NihilConfig().default_env == []
+
+
+def test_config_default_env_is_overridden_by_preset_and_flag(start_controller):
+    start_controller.config.default_env = ["A=config", "B=config", "C=config"]
+    start_controller.manager.get_container.return_value = None
+    preset = {"env": ["B=preset", "C=preset"]}
+
+    def resolve(args, *_):
+        NihilController._apply_preset_options(args, preset)
+        return start_controller.config, preset, None
+    start_controller._resolve_start_preset = resolve
+    start_controller._cmd_start(create_parser().parse_args(["start", "lab", "--image", "full", "--no-shell", "-e", "C=flag"]))
+    env = start_controller.manager.create_container.call_args.kwargs["environment"]
+    assert (env["A"], env["B"], env["C"]) == ("config", "preset", "flag")
+
+
+def test_config_default_env_ignores_existing_containers(start_controller):
+    start_controller.config.default_env = ["A=config"]
+    container = start_controller.manager.get_container.return_value
+    container.status = "exited"
+    container.attrs = {"Config": {"Cmd": ["zsh"], "Env": []}, "HostConfig": {"NetworkMode": "host"}}
+    args = create_parser().parse_args(["start", "lab", "--no-shell"])
+    start_controller._cmd_start(args)
+    assert not args.env
+    assert not any("--env is ignored" in str(c) for c in start_controller.formatter.warning.call_args_list)
