@@ -454,3 +454,18 @@ def test_wireguard_up_splits_dns_servers_and_search_domains(tmp_path):
     ]
     assert "DNS" not in (tmp_path / "wg" / "wg0.conf").read_text()
     assert (tmp_path / "resolv.conf.nihil-vpn").read_text() == "nameserver 127.0.0.11\n"
+
+
+def test_wireguard_down_restores_resolv_conf_once(tmp_path):
+    import subprocess
+    from nihil.manager.manager import WIREGUARD_DOWN
+    resolv, backup = tmp_path / "resolv.conf", tmp_path / "resolv.conf.nihil-vpn"
+    resolv.write_text("nameserver 10.0.0.1\n")
+    backup.write_text("nameserver 127.0.0.11\n")
+    script = WIREGUARD_DOWN.replace("/etc/resolv.conf", str(resolv)).replace("ip link show", "false")
+
+    for _ in range(2):  # a second teardown must be a harmless no-op
+        subprocess.run(["sh", "-c", script, "sh", "/opt/nihil/vpn/wg0.conf"], check=True)
+
+    assert resolv.read_text() == "nameserver 127.0.0.11\n"
+    assert not backup.exists()
