@@ -338,3 +338,40 @@ def test_container_recap_shows_vpn_type(env, expected, capsys):
     ctrl._print_container_info(container, SimpleNamespace(vpn=None))
 
     assert expected in capsys.readouterr().out
+
+
+def test_wait_for_vpn_stops_as_soon_as_openvpn_dies(monkeypatch):
+    manager = object.__new__(NihilManager)
+    container = MagicMock()
+    container.attrs = {"Config": {"Env": ["NIHIL_VPN=managed"]}}
+    container.exec_run.return_value = (1, b"")  # no tun0, no openvpn process
+    monkeypatch.setattr("nihil.manager.manager.time.sleep", MagicMock(side_effect=AssertionError("waited")))
+
+    assert manager.wait_for_vpn(container, timeout=30, process="openvpn") is False
+    assert container.exec_run.call_args.args[0] == ["pgrep", "-x", "openvpn"]
+
+
+def test_start_vpn_wireguard_failure_returns_without_waiting():
+    manager = object.__new__(NihilManager)
+    container = _wg_container()
+    container.exec_run.return_value = (1, b"")
+    manager.wait_for_vpn = MagicMock()
+
+    assert manager.start_vpn(container, config_path="/opt/nihil/vpn/wg0.conf") is False
+    manager.wait_for_vpn.assert_not_called()
+
+
+def test_failed_vpn_prints_log_tail(capsys):
+    ctrl = object.__new__(NihilController)
+    ctrl.formatter = MagicMock()
+    ctrl.manager = MagicMock()
+    ctrl.manager.find_vpn_conflicts.return_value = []
+    ctrl.manager.managed_vpn_config.return_value = "/opt/nihil/vpn/client.ovpn"
+    ctrl.manager.start_vpn.return_value = False
+    ctrl.manager.vpn_log_tail.return_value = "AUTH_FAILED"
+    ctrl._loading = MagicMock()
+
+    ctrl._start_vpn_with_feedback(MagicMock())
+
+    assert "tun0" in ctrl.formatter.warning.call_args.args[0]
+    assert "AUTH_FAILED" in capsys.readouterr().out

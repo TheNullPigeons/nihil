@@ -876,8 +876,10 @@ class NihilManager:
             return self.wait_for_vpn(container)
         container.exec_run(["mkdir", "-p", "/var/log/nihil"])
         if is_wireguard_config(config_path):
-            container.exec_run(["sh", "-c", "{" + WIREGUARD_UP + "} >>/var/log/nihil/vpn.log 2>&1", "sh", config_path])
-            return self.wait_for_vpn(container, interface=Path(config_path).stem)
+            exit_code, _ = container.exec_run(
+                ["sh", "-c", "{" + WIREGUARD_UP + "} >>/var/log/nihil/vpn.log 2>&1", "sh", config_path])
+            # wg-quick is synchronous: a failure is final, no point waiting.
+            return exit_code == 0 and self.wait_for_vpn(container, interface=Path(config_path).stem)
         command = ["openvpn", "--log-append", "/var/log/nihil/vpn.log", "--config", config_path]
         if auth:
             user, password = auth
@@ -890,7 +892,7 @@ class NihilManager:
             container.put_archive("/tmp", buf.getvalue())
             command += ["--auth-user-pass", VPN_AUTH_PATH]
         container.exec_run(command, detach=True)
-        return self.wait_for_vpn(container)
+        return self.wait_for_vpn(container, process="openvpn")
 
     def _running_vpn_config(self, container) -> Optional[str]:
         """Return the --config path of the OpenVPN process running in the container, if any."""
@@ -942,8 +944,12 @@ class NihilManager:
                 sessions.append((container.name, digest))
         return sessions
 
-    def wait_for_vpn(self, container, timeout: int = 30, interface: Optional[str] = None) -> bool:
-        """Wait for the VPN interface (tun0, or the managed WireGuard one) to come up."""
+    def wait_for_vpn(self, container, timeout: int = 30, interface: Optional[str] = None,
+                     process: Optional[str] = None) -> bool:
+        """Wait for the VPN interface (tun0, or the managed WireGuard one) to come up.
+
+        With process, give up as soon as that process is gone (bad credentials, bad config).
+        """
         if interface is None:
             config = self.managed_vpn_config(container)
             interface = Path(config).stem if is_wireguard_config(config) else "tun0"
@@ -955,10 +961,19 @@ class NihilManager:
                 )
                 if exit_code == 0:
                     return True
+                if process and container.exec_run(["pgrep", "-x", process])[0] != 0:
+                    return False
             except Exception:
                 pass
             time.sleep(1)
         return False
+
+    def vpn_log_tail(self, container, lines: int = 5) -> str:
+        try:
+            exit_code, output = container.exec_run(["tail", "-n", str(lines), "/var/log/nihil/vpn.log"])
+        except Exception:
+            return ""
+        return output.decode("utf-8", errors="replace").strip() if exit_code == 0 and output else ""
 
     def run_user_setup_script(self, container) -> Optional[str]:
         """Exécute /opt/my-resources/setup/load_user_setup.sh dans le container.

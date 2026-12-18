@@ -218,10 +218,12 @@ class NihilController:
                 print(self.formatter.success("VPN tunnel established."))
             else:
                 print(self.formatter.warning(
-                    "VPN tunnel did not come up within the timeout. "
-                    f"{name} may still be connecting in background; "
-                    f"check with 'ip a show {interface}' or 'cat /var/log/nihil/vpn.log' inside the container."
+                    f"VPN tunnel ({interface}) is not up. "
+                    "Full log: /var/log/nihil/vpn.log inside the container."
                 ))
+                log = self.manager.vpn_log_tail(container)
+                if log:
+                    print(log)
         except KeyboardInterrupt:
             print(self.formatter.warning(
                 f"Skipping VPN wait (Ctrl+C). {name} is still starting in background."
