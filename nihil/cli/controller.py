@@ -195,6 +195,12 @@ class NihilController:
             raise ValueError("VPN user and password cannot contain newlines.")
         return user, password
 
+    def _ensure_vpn(self, container, auth: Optional[Tuple[str, str]] = None) -> None:
+        """Bring back the VPN nihil configured for this container if its tunnel is down."""
+        env = container.attrs.get("Config", {}).get("Env") or []
+        if any(e in ("NIHIL_VPN=managed", "NIHIL_VPN=1") for e in env) and not self.manager.wait_for_vpn(container, timeout=2):
+            self._start_vpn_with_feedback(container, auth=auth)
+
     def _start_vpn_with_feedback(self, container, config_path: Optional[str] = None,
                                  auth: Optional[Tuple[str, str]] = None) -> None:
         """Start the VPN inside the container and wait for the tunnel with a visual spinner."""
@@ -541,12 +547,8 @@ class NihilController:
                 if verbose:
                     print(self.formatter.success(f"Container '{container_name}' started successfully."))
             env_list = container.attrs.get("Config", {}).get("Env") or []
-            container_has_vpn_config = any(
-                e in ("NIHIL_VPN=managed", "NIHIL_VPN=1") for e in env_list
-            )
-            session_vpn_requested = bool(getattr(args, "vpn", None))
-            if container_has_vpn_config and not session_vpn_requested and not self.manager.wait_for_vpn(container, timeout=2):
-                self._start_vpn_with_feedback(container, auth=vpn_auth)
+            if not getattr(args, "vpn", None):
+                self._ensure_vpn(container, auth=vpn_auth)
             delay_info = not args.no_shell and any(e == "NIHIL_BROWSER_UI=1" for e in env_list)
             if verbose and not delay_info:
                 self._print_container_info(container, args, created=False, update_available=get_update(container))
@@ -1018,9 +1020,7 @@ class NihilController:
                         print(self.formatter.success("Browser UI ready."))
                     else:
                         print(self.formatter.warning("Browser UI is still starting; open the link again when ready."))
-                if any(e in ("NIHIL_VPN=managed", "NIHIL_VPN=1") for e in env_list):
-                    if not self.manager.wait_for_vpn(container, timeout=2):
-                        self._start_vpn_with_feedback(container)
+                self._ensure_vpn(container)
             except (NihilError, APIError, ValueError) as exc:
                 print(self.formatter.error(f"Could not restart container '{container_name}': {exc}"), file=sys.stderr)
                 errors += 1
@@ -1544,10 +1544,7 @@ class NihilController:
                         print(self.formatter.info("Restoring container specific files..."))
                         self.manager.restore_container_data(new_container, saved_files)
                     if keep_running:
-                        new_env = new_container.attrs.get("Config", {}).get("Env") or []
-                        if any(e in ("NIHIL_VPN=managed", "NIHIL_VPN=1") for e in new_env):
-                            if not self.manager.wait_for_vpn(new_container, timeout=2):
-                                self._start_vpn_with_feedback(new_container)
+                        self._ensure_vpn(new_container)
                 finally:
                     # Restoration uses exec, so stopped containers must run temporarily.
                     if saved_files and not keep_running:

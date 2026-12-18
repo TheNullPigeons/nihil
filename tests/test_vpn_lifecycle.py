@@ -204,7 +204,7 @@ def test_upgrade_checks_vpn_before_opening_shell(controller, vpn_flag, status, s
     if status == "running" or start:
         controller.manager.start_container.assert_called_once_with(upgraded)
         controller.manager.wait_for_vpn.assert_called_once_with(upgraded, timeout=2)
-        controller._start_vpn_with_feedback.assert_called_once_with(upgraded)
+        controller._start_vpn_with_feedback.assert_called_once_with(upgraded, auth=None)
     else:
         controller.manager.start_container.assert_not_called()
         controller.manager.wait_for_vpn.assert_not_called()
