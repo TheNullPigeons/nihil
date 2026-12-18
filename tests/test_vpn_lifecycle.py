@@ -50,6 +50,19 @@ def test_managed_start_passes_credentials_in_file():
          "--config", "/opt/nihil/vpn/client.ovpn",
          "--auth-user-pass", "/tmp/nihil_vpn_auth"], detach=True,
     )
+    cleanup = container.exec_run.call_args.args[0]
+    assert "auth-nocache" in cleanup[2] and "rm -f /tmp/nihil_vpn_auth" in cleanup[2]
+    assert cleanup[-1] == "/opt/nihil/vpn/client.ovpn"
+
+
+def test_credentials_file_kept_while_openvpn_may_still_need_it():
+    manager = object.__new__(NihilManager)
+    manager.wait_for_vpn = MagicMock(return_value=False)
+    container = MagicMock()
+    container.attrs = {"Config": {"Env": ["NIHIL_VPN=managed"]}}
+
+    assert manager.start_vpn(container, auth=("alice", "s3cret")) is False
+    assert not any("rm -f" in " ".join(c.args[0]) for c in container.exec_run.call_args_list)
 
 
 @pytest.mark.parametrize("argv, expected", [

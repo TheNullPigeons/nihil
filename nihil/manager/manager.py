@@ -892,7 +892,12 @@ class NihilManager:
             container.put_archive("/tmp", buf.getvalue())
             command += ["--auth-user-pass", VPN_AUTH_PATH]
         container.exec_run(command, detach=True)
-        return self.wait_for_vpn(container, process="openvpn")
+        connected = self.wait_for_vpn(container, process="openvpn")
+        if auth and connected:
+            # OpenVPN keeps the credentials in memory once read, unless the profile says auth-nocache.
+            container.exec_run(["sh", "-c", f'grep -qs "^[[:space:]]*auth-nocache" "$1" || rm -f {VPN_AUTH_PATH}',
+                                "sh", config_path])
+        return connected
 
     def _running_vpn_config(self, container) -> Optional[str]:
         """Return the config path of the VPN running in the container (OpenVPN or WireGuard), if any."""
