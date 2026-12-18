@@ -88,3 +88,10 @@ class TestCorruptConfigWarning:
         err = capsys.readouterr().err
         assert "not a YAML mapping" in err
         assert config.default_shell == "zsh"
+
+
+def test_default_shell_accepts_zellij(tmp_path, monkeypatch):
+    cfg = tmp_path / "config.yml"
+    cfg.write_text("shell:\n  default_shell: zellij\n")
+    monkeypatch.setattr("nihil.config.user_config.CONFIG_FILE", cfg)
+    assert NihilConfig().default_shell == "zellij"

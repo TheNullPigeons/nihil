@@ -78,6 +78,7 @@ def test_restart_resolution_requires_browser_ui(controller):
 
 @pytest.mark.parametrize("shell,command", [
     ("zsh", "zsh"), ("bash", "bash"), ("tmux", "tmux new-session -A -s nihil"),
+    ("zellij", "zellij attach --create nihil options --default-shell zsh"),
 ])
 def test_single_restart_opens_configured_shell(controller, shell, command):
     controller.config.default_shell = shell

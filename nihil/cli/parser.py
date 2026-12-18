@@ -116,6 +116,7 @@ def _add_start_options(parser: argparse.ArgumentParser) -> None:
     logging.add_argument("--no-log", dest="log", action="store_false", help="Disable shell logging")
     tmux = parser.add_mutually_exclusive_group()
     tmux.add_argument("--tmux", dest="tmux", action="store_true", default=None, help="Open the container shell in tmux for this session.")
+    tmux.add_argument("--zellij", dest="zellij", action="store_true", default=None, help="Open the container shell in zellij for this session.")
     tmux.add_argument("--no-tmux", dest="tmux", action="store_false", help="Do not use tmux.")
     shell = parser.add_mutually_exclusive_group()
     shell.add_argument("--no-shell", dest="no_shell", action="store_true", default=None, help="Don't open shell after starting")

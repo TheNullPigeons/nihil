@@ -75,6 +75,15 @@ class TestCreateParser:
         assert args.name == "box"
         assert args.tmux is True
 
+    def test_parse_start_zellij(self):
+        args = create_parser().parse_args(["start", "box", "--zellij"])
+        assert args.zellij is True
+        assert args.tmux is None
+
+    def test_tmux_and_zellij_are_exclusive(self):
+        with pytest.raises(SystemExit):
+            create_parser().parse_args(["start", "box", "--tmux", "--zellij"])
+
     def test_parse_start_disable_display(self):
         parser = create_parser()
         args = parser.parse_args(["start", "box", "--disable-x11", "--disable-wayland"])

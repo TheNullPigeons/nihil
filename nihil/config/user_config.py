@@ -24,7 +24,7 @@ _DEFAULT_CONFIG: dict = {
         "privileged": False,
     },
     "shell": {
-        "default_shell": "zsh",  # zsh | bash | tmux
+        "default_shell": "zsh",  # zsh | bash | tmux | zellij
         "logging": {
             "always_enable": False,
             "method": "asciinema",  # asciinema | script
@@ -73,7 +73,7 @@ _CONFIG_COMMENT = """\
 # network.default_network     : host | docker | nat | disabled
 # workspace.default_path      : absolute path used as default workspace (null = disabled)
 # container_defaults.privileged: enable Docker privileged mode for new containers
-# shell.default_shell         : zsh | bash | tmux
+# shell.default_shell         : zsh | bash | tmux | zellij
 # shell.logging.always_enable : always record shell sessions with asciinema
 # shell.logging.method        : asciinema | script
 # my_resources.enabled        : mount ~/.nihil/my-resources in every container
@@ -199,7 +199,7 @@ class NihilConfig:
     @property
     def default_shell(self) -> str:
         val = self._get("shell", "default_shell") or "zsh"
-        if val not in ("zsh", "bash", "tmux"):
+        if val not in ("zsh", "bash", "tmux", "zellij"):
             return "zsh"
         return val
 

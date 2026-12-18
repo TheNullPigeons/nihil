@@ -122,12 +122,20 @@ class NihilController:
             return ("Installed", self.formatter.YELLOW)
         return "Available"
 
+    TMUX_COMMAND = "tmux new-session -A -s nihil"
+    # docker exec gives zellij no $SHELL, so it would fall back to sh.
+    ZELLIJ_COMMAND = "zellij attach --create nihil options --default-shell zsh"
+
     def _start_shell_command(self, args, config=None) -> str:
         if getattr(args, "tmux", False):
-            return "tmux new-session -A -s nihil"
+            return self.TMUX_COMMAND
+        if getattr(args, "zellij", False):
+            return self.ZELLIJ_COMMAND
         shell = getattr(config or self.config, "default_shell", "zsh")
         if shell == "tmux":
-            return "tmux new-session -A -s nihil"
+            return self.TMUX_COMMAND
+        if shell == "zellij":
+            return self.ZELLIJ_COMMAND
         if shell == "bash":
             return "bash"
         return "zsh"
@@ -452,7 +460,7 @@ class NihilController:
         explicit_network = args.network is not None
         if args.privileged is None:
             args.privileged = getattr(config, "default_privileged", False)
-        for field in ("browser_ui", "tmux", "no_shell"):
+        for field in ("browser_ui", "tmux", "zellij", "no_shell"):
             if getattr(args, field, None) is None:
                 setattr(args, field, False)
 
@@ -2016,7 +2024,7 @@ class NihilController:
                     "privileged", "network", "image", "workspace", "workspace_here", "vpn", "env",
                     "disable_x11", "disable_wayland", "no_my_resources", "no_nihil_resources",
                     "browser_ui", "browser_ui_resolution", "browser_ui_port", "browser_ui_password",
-                    "log", "tmux", "no_shell",
+                    "log", "tmux", "zellij", "no_shell",
                 )
                 options = {
                     field: getattr(args, field)

@@ -185,6 +185,16 @@ class TestStartShellCommand:
         args = SimpleNamespace(tmux=False)
         assert controller._start_shell_command(args) == "tmux new-session -A -s nihil"
 
+    def test_zellij_flag_overrides_default_shell(self):
+        controller = self._make_controller("bash")
+        args = SimpleNamespace(tmux=False, zellij=True)
+        assert controller._start_shell_command(args) == "zellij attach --create nihil options --default-shell zsh"
+
+    def test_zellij_config_opens_zellij(self):
+        controller = self._make_controller("zellij")
+        args = SimpleNamespace(tmux=False, zellij=False)
+        assert controller._start_shell_command(args) == "zellij attach --create nihil options --default-shell zsh"
+
     def test_bash_config_opens_bash(self):
         controller = self._make_controller("bash")
         args = SimpleNamespace(tmux=False)
