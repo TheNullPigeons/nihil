@@ -174,6 +174,8 @@ def test_unwritable_nihil_directory_fails(nihil_home, monkeypatch):
     (["htb.ovpn"], CheckStatus.OK),
     (["htb.ovpn", "client.ovpn"], CheckStatus.OK),
     (["htb.ovpn", "thm.ovpn"], CheckStatus.WARN),
+    (["wg0.conf"], CheckStatus.OK),
+    (["htb.ovpn", "wg0.conf"], CheckStatus.WARN),
 ])
 def test_vpn_config_resolution(nihil_home, files, status):
     for name in files:
