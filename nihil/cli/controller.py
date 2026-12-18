@@ -857,7 +857,7 @@ class NihilController:
         except Exception:
             has_tun = False
         if vpn_flag:
-            vpn_display = "[green]Enabled[/]"
+            vpn_display = f"[green]Enabled[/] ({'WireGuard' if env.get('NIHIL_VPN_TYPE') == 'wireguard' else 'OpenVPN'})"
         elif requested_session_vpn and has_tun:
             vpn_display = "[yellow]Session only[/] (config copied inside)"
         else:

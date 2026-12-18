@@ -317,3 +317,24 @@ def test_session_wireguard_copies_conf_and_tears_down_with_wg_quick(controller, 
     controller._start_vpn_with_feedback.assert_called_once()
     shell = controller.manager.exec_in_container.call_args.args[1]
     assert "wg-quick down" in shell and "sh /tmp/nihil_vpn.conf >/dev/null" in shell
+
+
+@pytest.mark.parametrize("env,expected", [
+    (["NIHIL_VPN=managed", "NIHIL_VPN_TYPE=wireguard"], "Enabled (WireGuard)"),
+    (["NIHIL_VPN=managed"], "Enabled (OpenVPN)"),
+])
+def test_container_recap_shows_vpn_type(env, expected, capsys):
+    ctrl = object.__new__(NihilController)
+    ctrl.manager = MagicMock()
+    ctrl.manager.short_image_name.return_value = "full:dev"
+    ctrl.manager.get_version_label.return_value = None
+    ctrl.config = MagicMock()
+    ctrl.formatter = MagicMock()
+    container = MagicMock()
+    container.name, container.short_id = "box", "abc"
+    container.image.tags = ["full:dev"]
+    container.attrs = {"HostConfig": {"NetworkMode": "bridge"}, "Mounts": [], "Config": {"Env": env}}
+
+    ctrl._print_container_info(container, SimpleNamespace(vpn=None))
+
+    assert expected in capsys.readouterr().out
