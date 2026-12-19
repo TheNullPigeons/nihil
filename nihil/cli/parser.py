@@ -229,7 +229,7 @@ def create_parser() -> argparse.ArgumentParser:
     restart_parser.add_argument("--no-shell", action="store_true", help="Don't open shell after restarting")
 
     remove_parser = subparsers.add_parser("remove", help="Remove one or more containers")
-    remove_parser.add_argument("names", nargs="*", help="Container name(s)")
+    remove_parser.add_argument("names", nargs="*", help="Container name(s); omit to pick several from a checkbox list")
     remove_parser.add_argument("--force", "-f", action="store_true", help="Force removal")
     remove_parser.add_argument("--wipe", action="store_true", help="Also permanently delete each container's workspace in ~/.nihil/workspaces (asks for confirmation unless --force is also set). Workspaces mounted with --workspace or --workspace-here are never deleted.")
 

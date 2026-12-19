@@ -61,6 +61,13 @@ class NihilFormatter:
         header = f"{icon} {title}" if icon else title
         return f"\n{self._colorize(header, self.BOLD)}"
 
+    def rich_cell(self, cell):
+        """Table cell (plain/ANSI string or (text, color) tuple) as Rich Text."""
+        from rich.text import Text
+        if isinstance(cell, tuple):
+            return Text.from_ansi(f"{cell[1]}{cell[0]}{self.RESET}")
+        return Text.from_ansi(str(cell))
+
     def print_table(self, columns: list, rows: list, widths: list = None) -> None:
         if self.console:
             from rich.table import Table
@@ -71,16 +78,7 @@ class NihilFormatter:
             for col in columns:
                 table.add_column(str(col))
             for row in rows:
-                formatted_row = []
-                for cell in row:
-                    if isinstance(cell, tuple):
-                        text = str(cell[0])
-                        color = cell[1]
-                        ansi_string = f"{color}{text}{self.RESET}"
-                        formatted_row.append(Text.from_ansi(ansi_string))
-                    else:
-                        formatted_row.append(Text.from_ansi(str(cell)))
-                table.add_row(*formatted_row)
+                table.add_row(*(self.rich_cell(cell) for cell in row))
             self.console.print(table)
         else:
             import shutil
