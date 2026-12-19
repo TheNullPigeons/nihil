@@ -170,3 +170,199 @@ def test_upgrade_enables_systemd_before_removing_container(compatible):
     assert manager.remove_container.called is compatible
     if compatible:
         assert manager.recreate_container.call_args.args[0]["systemd"] is True
+
+
+def test_parser_no_systemd_overrides_config_default():
+    parse = create_parser().parse_args
+    assert parse(["start", "lab"]).systemd is None
+    assert parse(["start", "lab", "--no-systemd"]).systemd is False
+    with pytest.raises(SystemExit):
+        parse(["start", "lab", "--systemd", "--no-systemd"])
+
+
+def test_config_default_systemd(tmp_path, monkeypatch):
+    from nihil.config.user_config import NihilConfig
+    cfg = tmp_path / "config.yml"
+    monkeypatch.setattr("nihil.config.user_config.CONFIG_FILE", cfg)
+    cfg.write_text("container_defaults:\n  privileged: false\n")
+    assert NihilConfig().default_systemd is False
+    cfg.write_text("container_defaults:\n  systemd: true\n")
+    assert NihilConfig().default_systemd is True
+
+
+@pytest.fixture
+def start_controller(monkeypatch):
+    from nihil.utils.platform_info import DockerEngine
+    ctrl = object.__new__(NihilController)
+    ctrl.config = SimpleNamespace(
+        default_network="host", x11_by_default=False, wayland_by_default=False,
+        my_resources_enabled=False, nihil_resources_enabled=False,
+        logging_always_enable=False, default_workspace=None, default_shell="zsh",
+        auto_check_updates=False, default_privileged=False, default_systemd=True,
+        nihil_history_sync_credentials=False, nihil_history_sync_hosts=False,
+        my_resources_path=None, nihil_resources_path=None, nihil_resources_auto_update=False,
+    )
+    ctrl.formatter = MagicMock()
+    ctrl.manager = MagicMock()
+    monkeypatch.setattr("nihil.utils.platform_info.get_docker_engine", lambda _: DockerEngine.NATIVE)
+    return ctrl
+
+
+@pytest.mark.parametrize("argv, expected", [([], True), (["--no-systemd"], False)])
+def test_config_default_systemd_applies_to_new_containers(start_controller, argv, expected):
+    start_controller.manager.get_container.return_value = None
+    start_controller._cmd_start(create_parser().parse_args(["start", "lab", "--image", "full", "--no-shell"] + argv))
+    assert start_controller.manager.create_container.call_args.kwargs["systemd"] is expected
+
+
+def test_config_default_systemd_ignores_existing_containers(start_controller):
+    container = start_controller.manager.get_container.return_value
+    container.status = "exited"
+    container.attrs = {"Config": {"Cmd": ["zsh"], "Env": []}, "HostConfig": {"NetworkMode": "host"}}
+    args = create_parser().parse_args(["start", "lab", "--no-shell"])
+    start_controller._cmd_start(args)
+    assert args.systemd is False
+    start_controller.manager.create_container.assert_not_called()
+
+
+def test_preset_create_accepts_systemd():
+    parse = create_parser().parse_args
+    assert parse(["config", "preset", "create", "lab", "--systemd"]).systemd is True
+    assert parse(["config", "preset", "create", "lab", "--no-systemd"]).systemd is False
+
+
+def test_preset_stores_and_validates_systemd(tmp_path, monkeypatch):
+    from nihil.features import config_presets
+    monkeypatch.setattr(config_presets, "PRESET_DIR", tmp_path / "presets")
+    monkeypatch.setattr(config_presets, "_LEGACY_DIRS", ())
+    config = tmp_path / "config.yml"
+    config.write_text("network:\n  default_network: host\n")
+    monkeypatch.setattr(config_presets, "CONFIG_FILE", config)
+    config_presets.create_preset("lab", options={"systemd": True})
+    assert config_presets.load_preset_options("lab")["systemd"] is True
+    with pytest.raises(ValueError):
+        config_presets.create_preset("bad", options={"systemd": "yes"})
+
+
+@pytest.mark.parametrize("argv, expected", [([], True), (["--no-systemd"], False)])
+def test_preset_systemd_yields_to_explicit_flag(argv, expected):
+    args = create_parser().parse_args(["start", "lab"] + argv)
+    NihilController._apply_preset_options(args, {"systemd": True})
+    assert args.systemd is expected
+
+
+def test_config_default_image(tmp_path, monkeypatch):
+    from nihil.config.user_config import NihilConfig
+    cfg = tmp_path / "config.yml"
+    monkeypatch.setattr("nihil.config.user_config.CONFIG_FILE", cfg)
+    cfg.write_text("container_defaults:\n  privileged: false\n")
+    assert NihilConfig().default_image is None
+    cfg.write_text("container_defaults:\n  image: ad\n")
+    assert NihilConfig().default_image == "ad"
+
+
+@pytest.mark.parametrize("argv, expected", [([], "ad"), (["--image", "web"], "web")])
+def test_config_default_image_skips_prompt(start_controller, monkeypatch, argv, expected):
+    start_controller.config.default_image = "ad"
+    start_controller.manager.get_container.return_value = None
+    start_controller.manager.resolve_image_tag.side_effect = lambda v: f"img/{v}"
+    monkeypatch.setattr("rich.prompt.IntPrompt.ask", MagicMock(side_effect=AssertionError("prompted")))
+    start_controller._cmd_start(create_parser().parse_args(["start", "lab", "--no-shell"] + argv))
+    assert start_controller.manager.create_container.call_args.kwargs["image"] == f"img/{expected}"
+
+
+def test_config_default_browser_ui(tmp_path, monkeypatch):
+    from nihil.config.user_config import NihilConfig
+    cfg = tmp_path / "config.yml"
+    monkeypatch.setattr("nihil.config.user_config.CONFIG_FILE", cfg)
+    cfg.write_text("container_defaults:\n  privileged: false\n")
+    assert (NihilConfig().default_browser_ui, NihilConfig().default_browser_ui_resolution) == (False, "1280x720")
+    cfg.write_text("container_defaults:\n  browser_ui: true\n  browser_ui_resolution: 1920x1080\n")
+    assert (NihilConfig().default_browser_ui, NihilConfig().default_browser_ui_resolution) == (True, "1920x1080")
+    cfg.write_text("container_defaults:\n  browser_ui_resolution: 800x600\n")
+    assert NihilConfig().default_browser_ui_resolution == "1280x720"
+
+
+@pytest.mark.parametrize("argv, enabled, resolution", [
+    ([], True, "1920x1080"),
+    (["--no-browser-ui"], False, None),
+    (["--browser-ui-resolution", "2560x1440"], True, "2560x1440"),
+])
+def test_config_default_browser_ui_applies_to_new_containers(start_controller, argv, enabled, resolution):
+    start_controller.config.default_browser_ui = True
+    start_controller.config.default_browser_ui_resolution = "1920x1080"
+    start_controller.manager.get_container.return_value = None
+    start_controller._cmd_start(create_parser().parse_args(["start", "lab", "--image", "full", "--no-shell"] + argv))
+    kwargs = start_controller.manager.create_container.call_args.kwargs
+    assert (kwargs["browser_ui"], kwargs["browser_ui_resolution"]) == (enabled, resolution)
+
+
+def test_preset_browser_ui_resolution_beats_config(start_controller):
+    preset = {"browser_ui_resolution": "2560x1440"}
+    start_controller.config.default_browser_ui_resolution = "1920x1080"
+    start_controller.manager.get_container.return_value = None
+
+    def resolve(args, *_):
+        NihilController._apply_preset_options(args, preset)
+        return start_controller.config, preset, None
+    start_controller._resolve_start_preset = resolve
+    start_controller._cmd_start(create_parser().parse_args(["start", "lab", "--image", "full", "--no-shell", "--browser-ui"]))
+    assert start_controller.manager.create_container.call_args.kwargs["browser_ui_resolution"] == "2560x1440"
+
+
+def test_config_default_env(tmp_path, monkeypatch):
+    from nihil.config.user_config import NihilConfig
+    cfg = tmp_path / "config.yml"
+    monkeypatch.setattr("nihil.config.user_config.CONFIG_FILE", cfg)
+    cfg.write_text("container_defaults:\n  privileged: false\n")
+    assert NihilConfig().default_env == []
+    cfg.write_text("container_defaults:\n  env: [TZ=UTC, HTTP_PROXY]\n")
+    assert NihilConfig().default_env == ["TZ=UTC", "HTTP_PROXY"]
+    cfg.write_text("container_defaults:\n  env: TZ=UTC\n")
+    assert NihilConfig().default_env == []
+
+
+def test_config_default_env_is_overridden_by_preset_and_flag(start_controller):
+    start_controller.config.default_env = ["A=config", "B=config", "C=config"]
+    start_controller.manager.get_container.return_value = None
+    preset = {"env": ["B=preset", "C=preset"]}
+
+    def resolve(args, *_):
+        NihilController._apply_preset_options(args, preset)
+        return start_controller.config, preset, None
+    start_controller._resolve_start_preset = resolve
+    start_controller._cmd_start(create_parser().parse_args(["start", "lab", "--image", "full", "--no-shell", "-e", "C=flag"]))
+    env = start_controller.manager.create_container.call_args.kwargs["environment"]
+    assert (env["A"], env["B"], env["C"]) == ("config", "preset", "flag")
+
+
+def test_config_default_env_ignores_existing_containers(start_controller):
+    start_controller.config.default_env = ["A=config"]
+    container = start_controller.manager.get_container.return_value
+    container.status = "exited"
+    container.attrs = {"Config": {"Cmd": ["zsh"], "Env": []}, "HostConfig": {"NetworkMode": "host"}}
+    args = create_parser().parse_args(["start", "lab", "--no-shell"])
+    start_controller._cmd_start(args)
+    assert not args.env
+    assert not any("--env is ignored" in str(c) for c in start_controller.formatter.warning.call_args_list)
+
+
+def test_snapshot_drops_the_old_image_env(manager):
+    image = SimpleNamespace(tags=["nihil/full:old"], attrs={"Config": {"Env": [
+        "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "NIHIL_AUDIT=0"]}})
+    container = SimpleNamespace(name="lab", image=image, attrs={
+        "Config": {"Cmd": ["zsh"], "Env": [
+            "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            "NIHIL_AUDIT=0", "NIHIL_AUDIT_EXTRA=1", "TARGET=test"]},
+        "HostConfig": {},
+    })
+    assert manager.snapshot_container_config(container)["environment"] == {"NIHIL_AUDIT_EXTRA": "1", "TARGET": "test"}
+
+
+def test_snapshot_drops_a_stale_path_left_by_an_earlier_upgrade(manager):
+    image = SimpleNamespace(tags=["nihil/full:new"], attrs={"Config": {"Env": ["PATH=/opt/tools/bin:/usr/bin"]}})
+    container = SimpleNamespace(name="lab", image=image, attrs={
+        "Config": {"Cmd": ["zsh"], "Env": ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "TARGET=test"]},
+        "HostConfig": {},
+    })
+    assert manager.snapshot_container_config(container)["environment"] == {"TARGET": "test"}

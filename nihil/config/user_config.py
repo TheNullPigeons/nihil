@@ -22,6 +22,11 @@ _DEFAULT_CONFIG: dict = {
     },
     "container_defaults": {
         "privileged": False,
+        "systemd": False,
+        "image": None,  # None = ask at creation
+        "browser_ui": False,
+        "browser_ui_resolution": "1280x720",  # 1280x720 | 1920x1080 | 2560x1440
+        "env": [],  # KEY=VALUE, or KEY to copy the host value
     },
     "shell": {
         "default_shell": "zsh",  # zsh | bash | tmux | zellij
@@ -73,6 +78,11 @@ _CONFIG_COMMENT = """\
 # network.default_network     : host | docker | nat | disabled
 # workspace.default_path      : absolute path used as default workspace (null = disabled)
 # container_defaults.privileged: enable Docker privileged mode for new containers
+# container_defaults.systemd  : run systemd as PID 1 in new containers (Docker 28+, cgroup v2)
+# container_defaults.image    : image variant for new containers, e.g. full | ad | web (null = ask)
+# container_defaults.browser_ui: enable the browser-based desktop in new containers
+# container_defaults.browser_ui_resolution: 1280x720 | 1920x1080 | 2560x1440
+# container_defaults.env      : environment variables for new containers, e.g. [TZ=Europe/Paris, HTTP_PROXY]
 # shell.default_shell         : zsh | bash | tmux | zellij
 # shell.logging.always_enable : always record shell sessions with asciinema
 # shell.logging.method        : asciinema | script
@@ -191,6 +201,28 @@ class NihilConfig:
     @property
     def default_privileged(self) -> bool:
         return bool(self._get("container_defaults", "privileged"))
+
+    @property
+    def default_systemd(self) -> bool:
+        return bool(self._get("container_defaults", "systemd"))
+
+    @property
+    def default_image(self) -> Optional[str]:
+        return self._get("container_defaults", "image") or None
+
+    @property
+    def default_browser_ui(self) -> bool:
+        return bool(self._get("container_defaults", "browser_ui"))
+
+    @property
+    def default_browser_ui_resolution(self) -> str:
+        value = self._get("container_defaults", "browser_ui_resolution")
+        return value if value in ("1280x720", "1920x1080", "2560x1440") else "1280x720"
+
+    @property
+    def default_env(self) -> list[str]:
+        value = self._get("container_defaults", "env")
+        return [str(item) for item in value] if isinstance(value, list) else []
 
     # ------------------------------------------------------------------
     # Propriétés: shell

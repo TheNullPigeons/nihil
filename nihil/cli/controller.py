@@ -420,8 +420,10 @@ class NihilController:
                 continue
             if field == "env":
                 args.env = [*(value or []), *(args.env or [])]
-            elif field == "browser_ui_resolution" and args.browser_ui_resolution_explicit:
-                continue
+            elif field == "browser_ui_resolution":
+                # The parser always fills a default, so only an explicit flag may win over the preset.
+                if not args.browser_ui_resolution_explicit:
+                    args.browser_ui_resolution = value
             elif field in {"workspace", "workspace_here"}:
                 if args.workspace is None and args.workspace_here is None:
                     setattr(args, field, value)
@@ -476,7 +478,17 @@ class NihilController:
         explicit_network = args.network is not None
         if args.privileged is None:
             args.privileged = getattr(config, "default_privileged", False)
-        for field in ("browser_ui", "tmux", "zellij", "no_shell"):
+        if getattr(args, "systemd", None) is None:
+            # The config default only shapes new containers; existing ones keep their mode.
+            args.systemd = not container_existed and getattr(config, "default_systemd", False)
+        if getattr(args, "browser_ui", None) is None:
+            args.browser_ui = getattr(config, "default_browser_ui", False)
+        if not container_existed:
+            # Config first: for a repeated key, the preset and then --env win.
+            args.env = [*getattr(config, "default_env", []), *(args.env or [])]
+        if not getattr(args, "browser_ui_resolution_explicit", False) and not preset_options.get("browser_ui_resolution"):
+            args.browser_ui_resolution = getattr(config, "default_browser_ui_resolution", "1280x720")
+        for field in ("tmux", "zellij", "no_shell"):
             if getattr(args, field, None) is None:
                 setattr(args, field, False)
 
@@ -556,7 +568,7 @@ class NihilController:
         else:
             verbose_info(f"Container '{container_name}' doesn't exist. Creating...")
             network_map = {"host": "host", "disabled": "none", "docker": "bridge", "nat": "bridge"}
-            image_arg = args.image
+            image_arg = args.image or getattr(config, "default_image", None)
             if image_arg is None:
                 from rich.console import Console
                 from rich.prompt import IntPrompt
@@ -1036,47 +1048,24 @@ class NihilController:
     def _cmd_remove(self, args) -> int:
         container_names = args.names
         if not container_names:
-            from rich.prompt import Prompt
-            from rich.console import Console
-            console = Console()
+            from rich.prompt import Confirm
+            from nihil.features.container_selector import select_containers
             nihil_containers = self.manager.list_containers(all=True)
             if not nihil_containers:
                 print("No nihil containers found.")
                 return 0
-            selected_containers = []
-            while True:
-                available_containers = [c for c in nihil_containers if c.name not in selected_containers]
-                if not available_containers:
-                    break
-                rows = []
-                for c in available_containers:
-                    status = c.status.capitalize()
-                    try:
-                        image_tag = c.image.tags[0] if c.image.tags else c.attrs['Config']['Image']
-                    except Exception:
-                        image_tag = c.attrs.get('Config', {}).get('Image', '<deleted image>')
-                    if "/" in image_tag:
-                        image_tag = image_tag.split("/")[-1]
-                    config_str = "Standard"
-                    if c.attrs.get("HostConfig", {}).get("Privileged"):
-                        config_str = "Privileged 💥"
-                    rows.append([c.name, status, image_tag, config_str])
-                print("\n👽 Available containers")
-                self.formatter.print_table(["NAME", "STATUS", "IMAGE", "CONFIG"], rows)
-                default_choice = available_containers[0].name
-                try:
-                    choice = Prompt.ask("[?] Select a container by its name", choices=[c.name for c in available_containers], default=default_choice)
-                    selected_containers.append(choice)
-                    if not [c for c in available_containers if c.name != choice]:
-                        break
-                    more = Prompt.ask("[?] Do you want to select another container?", choices=["y", "n"], default="n")
-                    if more.lower() != 'y':
-                        break
-                except (KeyboardInterrupt, EOFError):
-                    print("\nAborted.")
+            rows = [[self.formatter.rich_cell(cell) for cell in row] for row in self._container_table_rows(nihil_containers)]
+            try:
+                selected_containers = select_containers(["NAME", "STATUS", "IMAGE", "UPDATE", "CONFIG", "SOURCE"], rows, "Choose containers to remove")
+                if not selected_containers:
+                    print("No container selected.")
                     return 0
-            if not selected_containers:
-                print("No container selected.")
+                # One Enter can now remove many containers: ask once, unless --force.
+                if not args.force and not Confirm.ask(f"[?] Remove {', '.join(selected_containers)}?", default=False):
+                    print("Aborted.")
+                    return 0
+            except (KeyboardInterrupt, EOFError):
+                print("\nAborted.")
                 return 0
             container_names = selected_containers
         wipe = getattr(args, "wipe", False)
@@ -1279,56 +1268,16 @@ class NihilController:
 
         # Si aucun nom fourni → sélection interactive parmi les containers nihil
         if not container_names:
-            from rich.prompt import Prompt
+            from nihil.features.container_selector import select_containers
             nihil_containers = self.manager.list_containers(all=True)
             if not nihil_containers:
                 print(self.formatter.warning("No nihil containers found."))
                 return 0
-            rows = []
-            for c in nihil_containers:
-                status = c.status.capitalize()
-                try:
-                    image_tag = c.image.tags[0] if c.image.tags else c.attrs["Config"]["Image"]
-                except Exception:
-                    image_tag = c.attrs.get("Config", {}).get("Image", "<deleted image>")
-                try:
-                    is_current = self.manager.is_container_image_current(c)
-                except Exception:
-                    is_current = None
-                try:
-                    version = self.manager.get_version_label(c, is_current) or "-"
-                except Exception:
-                    version = "-"
-                if is_current is True:
-                    update_cell = ("Current", self.formatter.GREEN)
-                elif is_current is False:
-                    update_cell = ("Outdated", self.formatter.YELLOW)
-                else:
-                    update_cell = "-"
-                rows.append([c.name, status, self.manager.short_image_name(image_tag), version, update_cell])
-            print(self.formatter.section_header("NIHIL CONTAINERS", "🐳 "))
-            self.formatter.print_table(["NAME", "STATUS", "IMAGE", "VERSION", "UPDATE"], rows)
-            selected: List[str] = []
-            while True:
-                available = [c.name for c in nihil_containers if c.name not in selected]
-                if not available:
-                    break
-                try:
-                    choice = Prompt.ask(
-                        "[?] Select a container to upgrade",
-                        choices=available,
-                        default=available[0],
-                    )
-                    selected.append(choice)
-                    remaining = [n for n in available if n != choice]
-                    if not remaining:
-                        break
-                    more = Prompt.ask("[?] Add another container?", choices=["y", "n"], default="n")
-                    if more != "y":
-                        break
-                except (KeyboardInterrupt, EOFError):
-                    print("\nAborted.")
-                    return 0
+            rows = [[self.formatter.rich_cell(cell) for cell in row] for row in self._container_table_rows(nihil_containers)]
+            try:
+                selected = select_containers(["NAME", "STATUS", "IMAGE", "UPDATE", "CONFIG", "SOURCE"], rows, "Choose containers to upgrade")
+            except (KeyboardInterrupt, EOFError):
+                selected = None
             if not selected:
                 print("No container selected.")
                 return 0
@@ -1934,42 +1883,7 @@ class NihilController:
         print(self.formatter.section_header("CONTAINERS", "🐳"))
         containers = self.manager.list_containers()
         if containers:
-            rows = []
-            for c in containers:
-                name = c.name
-                status_raw = c.status
-                if status_raw == "running":
-                    status = ("Running", self.formatter.GREEN)
-                elif status_raw == "exited":
-                    status = ("Stopped", self.formatter.RED)
-                else:
-                    status = (f"{status_raw}", self.formatter.YELLOW)
-                image_raw = c.attrs.get("Config", {}).get("Image", "<none>")
-                if "/" in image_raw:
-                    image = image_raw.split("/")[-1]
-                    if image.startswith("nihil-images"):
-                        image = image.replace("nihil-images-", "", 1).replace("nihil-images", "full", 1)
-                else:
-                    image = image_raw
-                try:
-                    is_current = self.manager.is_container_image_current(c)
-                except Exception:
-                    is_current = None
-                try:
-                    container_version = self.manager.get_version_label(c, is_current)
-                except Exception:
-                    container_version = None
-                if container_version:
-                    image = f"{image} ({container_version})"
-                if is_current is True:
-                    update_cell = ("Current", self.formatter.GREEN)
-                elif is_current is False:
-                    update_cell = ("Outdated", self.formatter.YELLOW)
-                else:
-                    update_cell = "Unknown"
-                is_privileged = c.attrs['HostConfig']['Privileged']
-                config = ("Privileged 💥", self.formatter.RED) if is_privileged else "Standard"
-                rows.append([name, status, image, update_cell, config, self.formatter.image_source(self.manager.get_container_source(c))])
+            rows = self._container_table_rows(containers)
             def get_text_length(cell):
                 if isinstance(cell, tuple):
                     return len(str(cell[0]))
@@ -1983,6 +1897,46 @@ class NihilController:
         else:
             print("  No nihil containers found.")
         return 0
+
+    def _container_table_rows(self, containers) -> list:
+        """Rows NAME, STATUS, IMAGE, UPDATE, CONFIG, SOURCE, shared by the containers table and nihil remove."""
+        rows = []
+        for c in containers:
+            name = c.name
+            status_raw = c.status
+            if status_raw == "running":
+                status = ("Running", self.formatter.GREEN)
+            elif status_raw == "exited":
+                status = ("Stopped", self.formatter.RED)
+            else:
+                status = (f"{status_raw}", self.formatter.YELLOW)
+            image_raw = c.attrs.get("Config", {}).get("Image", "<none>")
+            if "/" in image_raw:
+                image = image_raw.split("/")[-1]
+                if image.startswith("nihil-images"):
+                    image = image.replace("nihil-images-", "", 1).replace("nihil-images", "full", 1)
+            else:
+                image = image_raw
+            try:
+                is_current = self.manager.is_container_image_current(c)
+            except Exception:
+                is_current = None
+            try:
+                container_version = self.manager.get_version_label(c, is_current)
+            except Exception:
+                container_version = None
+            if container_version:
+                image = f"{image} ({container_version})"
+            if is_current is True:
+                update_cell = ("Current", self.formatter.GREEN)
+            elif is_current is False:
+                update_cell = ("Outdated", self.formatter.YELLOW)
+            else:
+                update_cell = "Unknown"
+            is_privileged = c.attrs['HostConfig']['Privileged']
+            config = ("Privileged 💥", self.formatter.RED) if is_privileged else "Standard"
+            rows.append([name, status, image, update_cell, config, self.formatter.image_source(self.manager.get_container_source(c))])
+        return rows
 
     @staticmethod
     def _editor_command(path) -> list:
@@ -2014,6 +1968,11 @@ class NihilController:
             table.add_row("[bold]network.default_network[/]", cfg.default_network)
             table.add_row("[bold]workspace.default_path[/]", str(cfg.default_workspace) if cfg.default_workspace else "[dim]none[/]")
             table.add_row("[bold]container_defaults.privileged[/]", "[green]yes[/]" if cfg.default_privileged else "[red]no[/]")
+            table.add_row("[bold]container_defaults.systemd[/]", "[green]yes[/]" if cfg.default_systemd else "[red]no[/]")
+            table.add_row("[bold]container_defaults.image[/]", cfg.default_image or "[dim]ask[/]")
+            table.add_row("[bold]container_defaults.browser_ui[/]", "[green]yes[/]" if cfg.default_browser_ui else "[red]no[/]")
+            table.add_row("[bold]container_defaults.browser_ui_resolution[/]", cfg.default_browser_ui_resolution)
+            table.add_row("[bold]container_defaults.env[/]", ", ".join(cfg.default_env) or "[dim]none[/]")
             table.add_row("[bold]shell.default_shell[/]", cfg.default_shell)
             table.add_row("[bold]shell.logging.always_enable[/]", "[green]yes[/]" if cfg.logging_always_enable else "[red]no[/]")
             table.add_row("[bold]shell.logging.method[/]", cfg.logging_method)
@@ -2040,7 +1999,7 @@ class NihilController:
             if args.preset_action == "create":
                 from nihil.features.config_presets import edit_preset_config
                 fields = (
-                    "privileged", "network", "image", "workspace", "workspace_here", "vpn", "env",
+                    "privileged", "systemd", "network", "image", "workspace", "workspace_here", "vpn", "env",
                     "disable_x11", "disable_wayland", "no_my_resources", "no_nihil_resources",
                     "browser_ui", "browser_ui_resolution", "browser_ui_port", "browser_ui_password",
                     "log", "tmux", "zellij", "no_shell",

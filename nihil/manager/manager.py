@@ -1163,13 +1163,17 @@ class NihilManager:
                 if src and dst:
                     volumes[src] = {"bind": dst, "mode": mode}
 
-        # Env
+        # Env: Config.Env also holds the image's own ENV. Copying it would pin the old image's
+        # values (PATH first) over the new image's, so keep only what was set on the container.
+        image_env = (getattr(container.image, "attrs", None) or {}).get("Config", {}).get("Env") or []
         env_list = config.get("Env") or []
         environment: Dict = {}
         for kv in env_list:
-            if "=" in kv:
+            if "=" in kv and kv not in image_env:
                 k, v = kv.split("=", 1)
-                environment[k] = v
+                # PATH is the image's alone; containers upgraded before this fix carry a stale copy.
+                if k != "PATH":
+                    environment[k] = v
 
         # Ports
         port_bindings = host_config.get("PortBindings") or {}

@@ -721,3 +721,127 @@ def test_upgrade_skips_current_containers_silently_and_pulls_shared_image_once(p
     if not pull:
         assert output == ""
     assert "Container image:" not in output
+
+
+class _SelectorFixtures:
+
+    def _controller(self, mock_formatter, containers):
+        from nihil.cli.controller import NihilController
+        controller = NihilController.__new__(NihilController)
+        controller.manager = MagicMock()
+        controller.manager.list_containers.return_value = containers
+        controller.manager.get_container.side_effect = {c.name: c for c in containers}.get
+        controller.manager.is_container_image_current.return_value = False
+        controller.manager.get_version_label.return_value = "1.2.0"
+        controller.manager.get_container_source.return_value = "upstream"
+        controller.formatter = mock_formatter
+        return controller
+
+    def _container(self, name):
+        c = MagicMock(status="exited", attrs={"Config": {"Image": "ghcr.io/thenullpigeons/full:latest"},
+                                              "HostConfig": {"Privileged": False}})
+        c.name = name
+        c.image.tags = []
+        return c
+
+
+
+class TestInteractiveRemove(_SelectorFixtures):
+    """nihil remove sans nom : sélection multiple par cases à cocher."""
+
+    def test_removes_every_checked_container_after_confirm(self, mock_formatter):
+        a, b, c = (self._container(n) for n in ("a", "b", "c"))
+        controller = self._controller(mock_formatter, [a, b, c])
+        with (
+            patch("nihil.features.container_selector.select_containers", return_value=["a", "c"]),
+            patch("rich.prompt.Confirm.ask", return_value=True),
+            patch("nihil.cli.controller.browser_ui_clear_password"),
+        ):
+            rc = controller._cmd_remove(SimpleNamespace(names=[], force=False, wipe=False))
+        assert rc == 0
+        assert [call.args[0] for call in controller.manager.remove_container.call_args_list] == [a, c]
+
+    def test_selector_shows_update_and_source_columns(self, mock_formatter):
+        from nihil.console.formatter import NihilFormatter
+        controller = self._controller(mock_formatter, [self._container("a")])
+        controller.formatter = NihilFormatter()
+        with patch("nihil.features.container_selector.select_containers", return_value=None) as sel:
+            controller._cmd_remove(SimpleNamespace(names=[], force=False, wipe=False))
+        headers, rows, _ = sel.call_args.args
+        assert headers == ["NAME", "STATUS", "IMAGE", "UPDATE", "CONFIG", "SOURCE"]
+        assert [str(cell) for cell in rows[0]] == ["a", "Stopped", "full:latest (1.2.0)", "Outdated", "Standard", "upstream"]
+
+    def test_declined_confirm_or_cancel_removes_nothing(self, mock_formatter):
+        controller = self._controller(mock_formatter, [self._container("a")])
+        args = SimpleNamespace(names=[], force=False, wipe=False)
+        with patch("nihil.features.container_selector.select_containers", return_value=["a"]), \
+                patch("rich.prompt.Confirm.ask", return_value=False):
+            assert controller._cmd_remove(args) == 0
+        with patch("nihil.features.container_selector.select_containers", return_value=None):
+            assert controller._cmd_remove(args) == 0
+        controller.manager.remove_container.assert_not_called()
+
+
+def test_container_selector_space_toggles_and_enter_returns_names():
+    import asyncio
+    from nihil.features.container_selector import ContainerSelector
+
+    async def run(keys):
+        app = ContainerSelector(["NAME"], [["a"], ["b"], ["c"]], "t")
+        async with app.run_test() as pilot:
+            await pilot.press(*keys)
+        return app.return_value
+
+    assert asyncio.run(run(["space", "down", "down", "space", "enter"])) == ["a", "c"]
+    assert asyncio.run(run(["down", "enter"])) == ["b"]  # rien coché : ligne courante
+    assert asyncio.run(run(["a", "enter"])) == ["a", "b", "c"]
+    assert asyncio.run(run(["space", "q"])) is None
+    assert asyncio.run(run(["G", "enter"])) == ["c"]
+    assert asyncio.run(run(["G", "g", "enter"])) == ["a"]
+    assert asyncio.run(run(["v", "j", "j", "space", "enter"])) == ["a", "b", "c"]  # plage visuelle
+    assert asyncio.run(run(["space", "v", "j", "space", "enter"])) == ["a", "b"]  # complète la plage
+    assert asyncio.run(run(["a", "v", "j", "space", "enter"])) == ["c"]  # plage entièrement cochée : décoche
+    assert asyncio.run(run(["v", "escape", "j", "space", "enter"])) == ["b"]
+
+    async def search(keys):
+        app = ContainerSelector(["NAME", "IMAGE"], [["alpha", "full"], ["beta", "ad"], ["gamma", "ad"]], "t")
+        async with app.run_test() as pilot:
+            await pilot.press(*keys)
+        return app.return_value
+
+    # "/ad" filtre sur toutes les colonnes ; j, g, a tapés dans la recherche ne déclenchent pas d'action.
+    assert asyncio.run(search(["/", "a", "d", "enter", "a", "enter"])) == ["beta", "gamma"]
+    assert asyncio.run(search(["/", "g", "a", "m", "enter", "enter"])) == ["gamma"]
+    # La sélection survit au filtre ; Escape vide la recherche.
+    assert asyncio.run(search(["space", "/", "b", "e", "t", "enter", "space", "escape", "enter"])) == ["alpha", "beta"]
+    assert asyncio.run(search(["/", "z", "z", "escape", "G", "enter"])) == ["gamma"]
+
+
+class TestInteractiveUpgrade(_SelectorFixtures):
+    """nihil upgrade sans nom : même sélecteur à cases à cocher que remove."""
+
+    def _args(self, **kw):
+        return SimpleNamespace(**{"names": [], "all": False, "stopped": False, "start": False, **kw})
+
+    def test_cancel_upgrades_nothing(self, mock_formatter):
+        controller = self._controller(mock_formatter, [self._container("a")])
+        with patch("nihil.features.container_selector.select_containers", return_value=None) as sel:
+            assert controller._cmd_upgrade(self._args()) == 0
+        assert sel.call_args.args[0] == ["NAME", "STATUS", "IMAGE", "UPDATE", "CONFIG", "SOURCE"]
+        controller.manager.remove_container.assert_not_called()
+
+    def test_checked_containers_become_the_targets(self, mock_formatter):
+        controller = self._controller(mock_formatter, [self._container("a"), self._container("b")])
+        # --start refuse plusieurs containers : prouve que les deux noms cochés sont bien repris.
+        with patch("nihil.features.container_selector.select_containers", return_value=["a", "b"]):
+            assert controller._cmd_upgrade(self._args(start=True)) == 1
+        controller.manager.remove_container.assert_not_called()
+
+
+def test_container_selector_fuzzy_search_matches_like_nihil_history():
+    from nihil.features.container_selector import _fuzzy_match
+    assert _fuzzy_match("ful out", "pentest", "full:latest (1.2.0)", "Outdated")  # un mot par colonne
+    assert _fuzzy_match("pnt", "pentest")  # lettres dans l'ordre, pas forcément collées
+    assert not _fuzzy_match("tnp", "pentest")  # ordre inversé
+    assert not _fuzzy_match("pentout", "pentest", "Outdated")  # un mot ne s'étale pas sur deux colonnes
+    assert _fuzzy_match("", "anything")

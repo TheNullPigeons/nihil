@@ -41,7 +41,7 @@ EXAMPLES = """Examples:
   nihil uninstall                      Remove default image
   nihil update                         Update all installed images
   nihil update ad                      Update the ad image only
-  nihil upgrade                        Upgrade all nihil containers (interactive)
+  nihil upgrade                        Pick containers to upgrade (checkbox list)
   nihil restart pentest                Restart a specific container
   nihil restart pentest defender       Restart multiple containers
   nihil upgrade pentest                Upgrade a specific container
@@ -82,6 +82,9 @@ def _add_start_options(parser: argparse.ArgumentParser) -> None:
     privilege = parser.add_mutually_exclusive_group()
     privilege.add_argument("--privileged", dest="privileged", action="store_true", default=None, help="Privileged mode")
     privilege.add_argument("--standard", dest="privileged", action="store_false", help="Disable privileged mode")
+    systemd = parser.add_mutually_exclusive_group()
+    systemd.add_argument("--systemd", dest="systemd", action="store_true", default=None, help="Run systemd as PID 1 in a new container (requires systemd in the image and Docker 28+; no image rebuild needed).")
+    systemd.add_argument("--no-systemd", dest="systemd", action="store_false", help="Do not run systemd in a new container, even if container_defaults.systemd is set.")
     network = parser.add_mutually_exclusive_group()
     network.add_argument("--network", default=None, metavar="NAME", help="Docker network name or mode: docker, host, disabled, or nat (default: from config)")
     network.add_argument("--host", dest="network", action="store_const", const="host", help="Use the host network")
@@ -211,7 +214,6 @@ def create_parser() -> argparse.ArgumentParser:
     start_parser.add_argument("name", help="Container name")
     start_parser.add_argument("--verbose", "-v", action="store_true", help="Show detailed startup steps and container information")
     _add_start_options(start_parser)
-    start_parser.add_argument("--systemd", action="store_true", help="Run systemd as PID 1 in a new container (requires systemd in the image and Docker 28+; no image rebuild needed).")
     start_parser.add_argument("--vpn-user", metavar="USER", default=None, help="VPN username, for configs that use auth-user-pass. Prompts for the password unless --vpn-pass is given.")
     start_parser.add_argument("--vpn-pass", metavar="PASSWORD", default=None, help="VPN password (visible in shell history and ps; prefer the prompt).")
     start_parser.add_argument(
@@ -227,7 +229,7 @@ def create_parser() -> argparse.ArgumentParser:
     restart_parser.add_argument("--no-shell", action="store_true", help="Don't open shell after restarting")
 
     remove_parser = subparsers.add_parser("remove", help="Remove one or more containers")
-    remove_parser.add_argument("names", nargs="*", help="Container name(s)")
+    remove_parser.add_argument("names", nargs="*", help="Container name(s); omit to pick several from a checkbox list")
     remove_parser.add_argument("--force", "-f", action="store_true", help="Force removal")
     remove_parser.add_argument("--wipe", action="store_true", help="Also permanently delete each container's workspace in ~/.nihil/workspaces (asks for confirmation unless --force is also set). Workspaces mounted with --workspace or --workspace-here are never deleted.")
 
@@ -243,7 +245,7 @@ def create_parser() -> argparse.ArgumentParser:
     update_parser.add_argument("image", choices=[*VARIANTS], nargs="?", default=None, help="Image variant to update. If not specified, all installed images are updated.")
 
     upgrade_parser = subparsers.add_parser("upgrade", help="Recreate one or more containers from the current local image (use --pull to also fetch the latest from the registry)")
-    upgrade_parser.add_argument("names", nargs="*", help="Container name(s) to upgrade. If not specified, prompted to select.")
+    upgrade_parser.add_argument("names", nargs="*", help="Container name(s) to upgrade; omit to pick several from a checkbox list")
     upgrade_parser.add_argument("--force", "-f", action="store_true", help="Force upgrade/recreation even if image is already up to date")
     upgrade_parser.add_argument("--pull", "-p", action="store_true", help="Pull the latest image from the registry before recreating (default: use the existing local image)")
     upgrade_selection = upgrade_parser.add_mutually_exclusive_group()
