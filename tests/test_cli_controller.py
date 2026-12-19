@@ -836,3 +836,12 @@ class TestInteractiveUpgrade(_SelectorFixtures):
         with patch("nihil.features.container_selector.select_containers", return_value=["a", "b"]):
             assert controller._cmd_upgrade(self._args(start=True)) == 1
         controller.manager.remove_container.assert_not_called()
+
+
+def test_container_selector_fuzzy_search_matches_like_nihil_history():
+    from nihil.features.container_selector import _fuzzy_match
+    assert _fuzzy_match("ful out", "pentest", "full:latest (1.2.0)", "Outdated")  # un mot par colonne
+    assert _fuzzy_match("pnt", "pentest")  # lettres dans l'ordre, pas forcément collées
+    assert not _fuzzy_match("tnp", "pentest")  # ordre inversé
+    assert not _fuzzy_match("pentout", "pentest", "Outdated")  # un mot ne s'étale pas sur deux colonnes
+    assert _fuzzy_match("", "anything")

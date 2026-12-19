@@ -12,6 +12,13 @@ HELP = ("↑/↓ or j/k: move | g/G: top/bottom | /: search | Space: select | v:
         "a: select all | Enter: confirm (current row if none selected) | q: cancel")
 
 
+def _fuzzy_match(query: str, *values: str) -> bool:
+    """Match each query word as an ordered subsequence of one column, like nihil-history's TUI search
+    ("ful out" finds a full image that is Outdated)."""
+    fields = [value.lower() for value in values]
+    return all(any(all(char in chars for char in word) for chars in map(iter, fields)) for word in query.split())
+
+
 class ContainerSelector(App[list[str] | None]):
     CSS = """
     Screen { layout: vertical; }
@@ -94,7 +101,7 @@ class ContainerSelector(App[list[str] | None]):
 
     def _filter(self, query: str) -> None:
         query = query.strip().lower()
-        self.shown = [i for i, row in enumerate(self.rows) if query in " ".join(map(str, row)).lower()]
+        self.shown = [i for i, row in enumerate(self.rows) if _fuzzy_match(query, *map(str, row))]
         self.visual_anchor = None
         self._render()
         status = f"Search: {query} | {len(self.shown)} result(s)" if query else HELP
