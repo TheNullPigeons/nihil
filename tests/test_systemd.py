@@ -345,3 +345,24 @@ def test_config_default_env_ignores_existing_containers(start_controller):
     start_controller._cmd_start(args)
     assert not args.env
     assert not any("--env is ignored" in str(c) for c in start_controller.formatter.warning.call_args_list)
+
+
+def test_snapshot_drops_the_old_image_env(manager):
+    image = SimpleNamespace(tags=["nihil/full:old"], attrs={"Config": {"Env": [
+        "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "NIHIL_AUDIT=0"]}})
+    container = SimpleNamespace(name="lab", image=image, attrs={
+        "Config": {"Cmd": ["zsh"], "Env": [
+            "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            "NIHIL_AUDIT=0", "NIHIL_AUDIT_EXTRA=1", "TARGET=test"]},
+        "HostConfig": {},
+    })
+    assert manager.snapshot_container_config(container)["environment"] == {"NIHIL_AUDIT_EXTRA": "1", "TARGET": "test"}
+
+
+def test_snapshot_drops_a_stale_path_left_by_an_earlier_upgrade(manager):
+    image = SimpleNamespace(tags=["nihil/full:new"], attrs={"Config": {"Env": ["PATH=/opt/tools/bin:/usr/bin"]}})
+    container = SimpleNamespace(name="lab", image=image, attrs={
+        "Config": {"Cmd": ["zsh"], "Env": ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "TARGET=test"]},
+        "HostConfig": {},
+    })
+    assert manager.snapshot_container_config(container)["environment"] == {"TARGET": "test"}
