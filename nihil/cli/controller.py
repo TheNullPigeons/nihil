@@ -1268,56 +1268,16 @@ class NihilController:
 
         # Si aucun nom fourni → sélection interactive parmi les containers nihil
         if not container_names:
-            from rich.prompt import Prompt
+            from nihil.features.container_selector import select_containers
             nihil_containers = self.manager.list_containers(all=True)
             if not nihil_containers:
                 print(self.formatter.warning("No nihil containers found."))
                 return 0
-            rows = []
-            for c in nihil_containers:
-                status = c.status.capitalize()
-                try:
-                    image_tag = c.image.tags[0] if c.image.tags else c.attrs["Config"]["Image"]
-                except Exception:
-                    image_tag = c.attrs.get("Config", {}).get("Image", "<deleted image>")
-                try:
-                    is_current = self.manager.is_container_image_current(c)
-                except Exception:
-                    is_current = None
-                try:
-                    version = self.manager.get_version_label(c, is_current) or "-"
-                except Exception:
-                    version = "-"
-                if is_current is True:
-                    update_cell = ("Current", self.formatter.GREEN)
-                elif is_current is False:
-                    update_cell = ("Outdated", self.formatter.YELLOW)
-                else:
-                    update_cell = "-"
-                rows.append([c.name, status, self.manager.short_image_name(image_tag), version, update_cell])
-            print(self.formatter.section_header("NIHIL CONTAINERS", "🐳 "))
-            self.formatter.print_table(["NAME", "STATUS", "IMAGE", "VERSION", "UPDATE"], rows)
-            selected: List[str] = []
-            while True:
-                available = [c.name for c in nihil_containers if c.name not in selected]
-                if not available:
-                    break
-                try:
-                    choice = Prompt.ask(
-                        "[?] Select a container to upgrade",
-                        choices=available,
-                        default=available[0],
-                    )
-                    selected.append(choice)
-                    remaining = [n for n in available if n != choice]
-                    if not remaining:
-                        break
-                    more = Prompt.ask("[?] Add another container?", choices=["y", "n"], default="n")
-                    if more != "y":
-                        break
-                except (KeyboardInterrupt, EOFError):
-                    print("\nAborted.")
-                    return 0
+            rows = [[self.formatter.rich_cell(cell) for cell in row] for row in self._container_table_rows(nihil_containers)]
+            try:
+                selected = select_containers(["NAME", "STATUS", "IMAGE", "UPDATE", "CONFIG", "SOURCE"], rows, "Choose containers to upgrade")
+            except (KeyboardInterrupt, EOFError):
+                selected = None
             if not selected:
                 print("No container selected.")
                 return 0

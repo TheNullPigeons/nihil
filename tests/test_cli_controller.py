@@ -723,8 +723,7 @@ def test_upgrade_skips_current_containers_silently_and_pulls_shared_image_once(p
     assert "Container image:" not in output
 
 
-class TestInteractiveRemove:
-    """nihil remove sans nom : sélection multiple par cases à cocher."""
+class _SelectorFixtures:
 
     def _controller(self, mock_formatter, containers):
         from nihil.cli.controller import NihilController
@@ -744,6 +743,11 @@ class TestInteractiveRemove:
         c.name = name
         c.image.tags = []
         return c
+
+
+
+class TestInteractiveRemove(_SelectorFixtures):
+    """nihil remove sans nom : sélection multiple par cases à cocher."""
 
     def test_removes_every_checked_container_after_confirm(self, mock_formatter):
         a, b, c = (self._container(n) for n in ("a", "b", "c"))
@@ -792,3 +796,43 @@ def test_container_selector_space_toggles_and_enter_returns_names():
     assert asyncio.run(run(["down", "enter"])) == ["b"]  # rien coché : ligne courante
     assert asyncio.run(run(["a", "enter"])) == ["a", "b", "c"]
     assert asyncio.run(run(["space", "q"])) is None
+    assert asyncio.run(run(["G", "enter"])) == ["c"]
+    assert asyncio.run(run(["G", "g", "enter"])) == ["a"]
+    assert asyncio.run(run(["v", "j", "j", "space", "enter"])) == ["a", "b", "c"]  # plage visuelle
+    assert asyncio.run(run(["space", "v", "j", "space", "enter"])) == ["a", "b"]  # complète la plage
+    assert asyncio.run(run(["a", "v", "j", "space", "enter"])) == ["c"]  # plage entièrement cochée : décoche
+    assert asyncio.run(run(["v", "escape", "j", "space", "enter"])) == ["b"]
+
+    async def search(keys):
+        app = ContainerSelector(["NAME", "IMAGE"], [["alpha", "full"], ["beta", "ad"], ["gamma", "ad"]], "t")
+        async with app.run_test() as pilot:
+            await pilot.press(*keys)
+        return app.return_value
+
+    # "/ad" filtre sur toutes les colonnes ; j, g, a tapés dans la recherche ne déclenchent pas d'action.
+    assert asyncio.run(search(["/", "a", "d", "enter", "a", "enter"])) == ["beta", "gamma"]
+    assert asyncio.run(search(["/", "g", "a", "m", "enter", "enter"])) == ["gamma"]
+    # La sélection survit au filtre ; Escape vide la recherche.
+    assert asyncio.run(search(["space", "/", "b", "e", "t", "enter", "space", "escape", "enter"])) == ["alpha", "beta"]
+    assert asyncio.run(search(["/", "z", "z", "escape", "G", "enter"])) == ["gamma"]
+
+
+class TestInteractiveUpgrade(_SelectorFixtures):
+    """nihil upgrade sans nom : même sélecteur à cases à cocher que remove."""
+
+    def _args(self, **kw):
+        return SimpleNamespace(**{"names": [], "all": False, "stopped": False, "start": False, **kw})
+
+    def test_cancel_upgrades_nothing(self, mock_formatter):
+        controller = self._controller(mock_formatter, [self._container("a")])
+        with patch("nihil.features.container_selector.select_containers", return_value=None) as sel:
+            assert controller._cmd_upgrade(self._args()) == 0
+        assert sel.call_args.args[0] == ["NAME", "STATUS", "IMAGE", "UPDATE", "CONFIG", "SOURCE"]
+        controller.manager.remove_container.assert_not_called()
+
+    def test_checked_containers_become_the_targets(self, mock_formatter):
+        controller = self._controller(mock_formatter, [self._container("a"), self._container("b")])
+        # --start refuse plusieurs containers : prouve que les deux noms cochés sont bien repris.
+        with patch("nihil.features.container_selector.select_containers", return_value=["a", "b"]):
+            assert controller._cmd_upgrade(self._args(start=True)) == 1
+        controller.manager.remove_container.assert_not_called()

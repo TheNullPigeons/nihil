@@ -41,7 +41,7 @@ EXAMPLES = """Examples:
   nihil uninstall                      Remove default image
   nihil update                         Update all installed images
   nihil update ad                      Update the ad image only
-  nihil upgrade                        Upgrade all nihil containers (interactive)
+  nihil upgrade                        Pick containers to upgrade (checkbox list)
   nihil restart pentest                Restart a specific container
   nihil restart pentest defender       Restart multiple containers
   nihil upgrade pentest                Upgrade a specific container
@@ -245,7 +245,7 @@ def create_parser() -> argparse.ArgumentParser:
     update_parser.add_argument("image", choices=[*VARIANTS], nargs="?", default=None, help="Image variant to update. If not specified, all installed images are updated.")
 
     upgrade_parser = subparsers.add_parser("upgrade", help="Recreate one or more containers from the current local image (use --pull to also fetch the latest from the registry)")
-    upgrade_parser.add_argument("names", nargs="*", help="Container name(s) to upgrade. If not specified, prompted to select.")
+    upgrade_parser.add_argument("names", nargs="*", help="Container name(s) to upgrade; omit to pick several from a checkbox list")
     upgrade_parser.add_argument("--force", "-f", action="store_true", help="Force upgrade/recreation even if image is already up to date")
     upgrade_parser.add_argument("--pull", "-p", action="store_true", help="Pull the latest image from the registry before recreating (default: use the existing local image)")
     upgrade_selection = upgrade_parser.add_mutually_exclusive_group()
