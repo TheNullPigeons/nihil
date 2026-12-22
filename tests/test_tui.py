@@ -316,7 +316,7 @@ async def test_help_lists_every_binding():
         await pilot.press("escape")
         await pilot.pause()
     for binding in app.BINDINGS:
-        key = {"question_mark": "?"}.get(binding.key, binding.key)
+        key = {"question_mark": "?", "slash": "/", "space": "Space", "escape": "Esc"}.get(binding.key, binding.key)
         assert f" {key} " in tui.HELP.replace("\n", " "), binding.key
 
 
@@ -453,3 +453,49 @@ async def test_vpn_actions_need_a_running_container():
         await _settle(pilot)
     app.run_background.assert_not_called()
     app.manager.stop_vpn.assert_not_called()
+
+
+@aio
+async def test_filter_narrows_the_lists_and_esc_clears_it():
+    app = _app([_container("alpha"), _container("beta"), _container("gamma")])
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await pilot.press("slash", "e", "t", "a")  # typed in the filter: must not run Shell (e)
+        await pilot.pause()
+        table = app.query_one("#containers")
+        assert [table.get_row_at(i)[0] for i in range(table.row_count)] == ["beta"]
+        await pilot.press("enter", "s")  # back on the list, s acts on the filtered row
+        await pilot.pause()
+        app.run_background.assert_called_once_with(["stop", "beta"])
+        app.action_refresh()
+        await _settle(pilot)
+        assert table.row_count == 1  # the filter survives the periodic refresh
+        await pilot.press("escape")
+        await pilot.pause()
+        assert table.row_count == 3 and app.query_one("#filter").has_class("hidden")
+    app.run_cli.assert_not_called()
+
+
+@aio
+async def test_marked_containers_are_handled_together():
+    app = _app([_container("a"), _container("b", "exited"), _container("c")])
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await pilot.press("space", "space")  # marks a and b, cursor moves down
+        await pilot.pause()
+        assert app.marked == {"a", "b"} and "2 marked" in app.sub_title
+        await pilot.press("s")
+        await pilot.pause()
+        assert [c.args[0] for c in app.run_background.call_args_list] == [["stop", "a"], ["start", "b", "--no-shell"]]
+        assert app.marked == set()  # marks are cleared once the action is launched
+
+        await pilot.press("up", "up", "space", "space", "d", "y")
+        await pilot.pause()
+        app.run_background.assert_called_with(["remove", "a", "b", "--force"])
+
+        await pilot.press("up", "space", "escape")  # Esc clears the marks
+        await pilot.pause()
+        assert app.marked == set()
+        await pilot.press("r")  # without marks: only the row under the cursor (moved to c by Space)
+        await pilot.pause()
+        app.run_background.assert_called_with(["restart", "c", "--no-shell"])

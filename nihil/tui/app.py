@@ -323,6 +323,8 @@ HELP = """[b]Navigation[/]
   u      upgrade                 U  upgrade, pulling the latest image first
   d      remove (asks first)     w  remove and wipe its nihil workspace
   b      open the browser UI     n  new container
+  Space  mark / unmark (s r u U d w then act on every marked container)
+  /      filter the list            Esc  clear the filter, then the marks
   The container page also has a VPN tab: tunnel state and log, connect a profile, disconnect.
 [b]Images[/]
   i      install / update the variant      x  uninstall
@@ -498,7 +500,9 @@ class NihilTUI(App):
     CSS = """
     #body { height: 1fr; }
     #sidebar { width: 20; border-right: solid $accent; }
-    #main { width: 1fr; }
+    #main-col, #main { width: 1fr; }
+    #filter { margin: 0 1; }
+    #filter.hidden { display: none; }
     #dashboard { padding: 1 2; }
     #activity { height: 10; border-top: solid $accent; }
     #activity.hidden { display: none; }
@@ -525,6 +529,9 @@ class NihilTUI(App):
         Binding("w", "remove_wipe", "Remove+wipe", show=False),
         Binding("b", "browser", "Browser UI", show=False),
         Binding("n", "new", "New"),
+        Binding("slash", "filter", "Filter"),
+        Binding("space", "mark", "Mark", show=False),
+        Binding("escape", "clear", "Clear", show=False),
         Binding("i", "install", "Install/Update"),
         Binding("x", "uninstall", "Uninstall"),
         Binding("D", "doctor", "Doctor", show=False),
@@ -547,6 +554,8 @@ class NihilTUI(App):
         self.manager = manager
         self.containers: Dict[str, object] = {}
         self.image_rows: Dict[str, tuple] = {}
+        self.marked: set = set()
+        self._data = ([], [], {}, None)
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -557,11 +566,14 @@ class NihilTUI(App):
                 ListItem(Label(" Images"), id="nav-images"),
                 id="sidebar",
             )
-            with ContentSwitcher(initial="containers", id="main"):
-                with VerticalScroll(id="dashboard"):
-                    yield Static("Loading...", id="dashboard-text")
-                yield DataTable(id="containers", cursor_type="row")
-                yield DataTable(id="images", cursor_type="row")
+            with Vertical(id="main-col"):
+                yield Input(placeholder="filter by name or image (Enter: back to the list, Esc: clear)",
+                            id="filter", classes="hidden")
+                with ContentSwitcher(initial="containers", id="main"):
+                    with VerticalScroll(id="dashboard"):
+                        yield Static("Loading...", id="dashboard-text")
+                    yield DataTable(id="containers", cursor_type="row")
+                    yield DataTable(id="images", cursor_type="row")
         yield RichLog(id="activity", highlight=False, markup=True, wrap=True, max_lines=2000, classes="hidden")
         yield Footer()
 
@@ -609,6 +621,10 @@ class NihilTUI(App):
             return on_page or self._view() == "containers"
         if action in ("install", "uninstall"):
             return not on_page and self._view() == "images"
+        if action == "mark":
+            return not on_page and self._view() == "containers"
+        if action == "filter":
+            return not on_page and self._view() != "dashboard"
         return True
 
     # ----- data ------------------------------------------------------------------
@@ -625,8 +641,33 @@ class NihilTUI(App):
         self.call_from_thread(self._show, containers, images, usage, engine)
 
     def _show(self, containers, images, usage, engine=None) -> None:
+        self._data = (containers, images, usage, engine)
         self.containers = {c.name: c for c in containers}
-        self._fill(self.query_one("#containers", DataTable), [(c.name, container_row(self.manager, c)) for c in containers])
+        self.marked &= set(self.containers)
+        self._render()
+        self.query_one("#dashboard-text", Static).update(self._dashboard(containers, images, engine))
+
+        if isinstance(self.screen, ContainerScreen):
+            current = self.containers.get(self.screen.container.name)
+            if current is None:
+                self.pop_screen()
+                self.notify("The container no longer exists.")
+            else:
+                self.screen.show(current)
+
+    def _render(self) -> None:
+        """Fill the tables from the last Docker read, applying the filter and the marks."""
+        containers, images, usage, _engine = self._data
+        needle = self.query_one("#filter", Input).value.strip().lower()
+        rows = []
+        for container in containers:
+            row = container_row(self.manager, container)
+            if needle and needle not in f"{container.name} {row[2]}".lower():
+                continue
+            if container.name in self.marked:
+                row[0] = f"[b yellow]● {row[0]}[/]"
+            rows.append((container.name, row))
+        self._fill(self.query_one("#containers", DataTable), rows)
 
         self.image_rows, rows, installed = {}, [], set()
         for image in images:
@@ -641,16 +682,50 @@ class NihilTUI(App):
                 self.image_rows[variant] = (None, variant)
                 rows.append((variant, [escape(self.manager.short_image_name(self.manager.AVAILABLE_IMAGES[variant])),
                                        variant, "[dim]not installed[/]", "-", "-"]))
+        if needle:
+            rows = [(key, row) for key, row in rows if needle in f"{row[0]} {row[1]}".lower()]
         self._fill(self.query_one("#images", DataTable), rows)
-        self.query_one("#dashboard-text", Static).update(self._dashboard(containers, images, engine))
+        self._update_title()
 
-        if isinstance(self.screen, ContainerScreen):
-            current = self.containers.get(self.screen.container.name)
-            if current is None:
-                self.pop_screen()
-                self.notify("The container no longer exists.")
-            else:
-                self.screen.show(current)
+    def _update_title(self) -> None:
+        marks = f" · {len(self.marked)} marked" if self.marked else ""
+        self.sub_title = f"nihil {__version__}{marks}"
+
+    # ----- filter and marks -----------------------------------------------------------
+
+    def action_filter(self) -> None:
+        box = self.query_one("#filter", Input)
+        box.remove_class("hidden")
+        box.focus()
+
+    @on(Input.Changed, "#filter")
+    def _filter_changed(self) -> None:
+        self._render()
+
+    @on(Input.Submitted, "#filter")
+    def _filter_done(self) -> None:
+        self.query_one(f"#{self._view()}").focus()
+
+    def action_mark(self) -> None:
+        name = self._selected("#containers")
+        if name is None:
+            return
+        self.marked ^= {name}
+        self._render()
+        table = self.query_one("#containers", DataTable)
+        table.move_cursor(row=table.cursor_row + 1)
+
+    def action_clear(self) -> None:
+        """Esc on the lists: clear the filter first, then the marks."""
+        box = self.query_one("#filter", Input)
+        if box.value or not box.has_class("hidden"):
+            box.value = ""
+            box.add_class("hidden")
+            if self._view() != "dashboard":
+                self.query_one(f"#{self._view()}").focus()
+        elif self.marked:
+            self.marked.clear()
+        self._render()
 
     def _dashboard(self, containers, images, engine) -> str:
         running = [c for c in containers if c.status == "running"]
@@ -746,6 +821,26 @@ class NihilTUI(App):
     def run_container_action(self, action: str) -> None:
         getattr(self, f"action_{action}")()
 
+    def _targets(self) -> List:
+        """Marked containers on the list, else the current one."""
+        if self.marked and not isinstance(self.screen, ContainerScreen) and self._view() == "containers":
+            return [self.containers[name] for name in sorted(self.marked) if name in self.containers]
+        container = self._target_container()
+        return [container] if container is not None else []
+
+    def _with_containers(self, build) -> None:
+        targets = self._targets()
+        if not targets:
+            if self._view() == "containers":
+                self.notify("No container selected.", severity="warning")
+            return
+        build(targets, [c.name for c in targets])
+
+    def _unmark(self) -> None:
+        if self.marked:
+            self.marked.clear()
+            self._render()
+
     def _with_container(self, build) -> None:
         container = self._target_container()
         if container is None:
@@ -764,33 +859,47 @@ class NihilTUI(App):
             ["exec", c.name] if c.status == "running" else ["start", c.name], pause=False))
 
     def action_start_stop(self) -> None:
-        self._with_container(lambda c: self.run_background(
-            ["stop", c.name] if c.status == "running" else ["start", c.name, "--no-shell"]))
+        def run(targets, _names):
+            running = [c.name for c in targets if c.status == "running"]
+            if running:
+                self.run_background(["stop", *running])
+            for container in targets:  # `nihil start` takes one name
+                if container.status != "running":
+                    self.run_background(["start", container.name, "--no-shell"])
+            self._unmark()
+        self._with_containers(run)
+
+    def _batch(self, argv_for) -> None:
+        def run(_targets, names):
+            self.run_background(argv_for(names))
+            self._unmark()
+        self._with_containers(run)
 
     def action_restart(self) -> None:
-        self._with_container(lambda c: self.run_background(["restart", c.name, "--no-shell"]))
+        self._batch(lambda names: ["restart", *names, "--no-shell"])
 
     def action_upgrade(self) -> None:
-        self._with_container(lambda c: self.run_background(["upgrade", c.name]))
+        self._batch(lambda names: ["upgrade", *names])
 
     def action_upgrade_pull(self) -> None:
-        self._with_container(lambda c: self.run_background(["upgrade", c.name, "--pull"]))
+        self._batch(lambda names: ["upgrade", *names, "--pull"])
 
     def _confirm_then(self, question: str, argv: List[str]) -> None:
         def done(confirmed: Optional[bool]) -> None:
             if confirmed:
                 self.run_background(argv)
+                self._unmark()
         self.push_screen(ConfirmScreen(question), done)
 
     def action_remove(self) -> None:
-        self._with_container(lambda c: self._confirm_then(
-            f"Remove container '{c.name}'? Its workspace is kept.", ["remove", c.name, "--force"]))
+        self._with_containers(lambda _t, names: self._confirm_then(
+            f"Remove {', '.join(names)}? Workspaces are kept.", ["remove", *names, "--force"]))
 
     def action_remove_wipe(self) -> None:
         # nihil only wipes ~/.nihil/workspaces/<name>, never a folder mounted with --workspace.
-        self._with_container(lambda c: self._confirm_then(
-            f"Remove '{c.name}' AND permanently delete ~/.nihil/workspaces/{c.name}?",
-            ["remove", c.name, "--wipe", "--force"]))
+        self._with_containers(lambda _t, names: self._confirm_then(
+            f"Remove {', '.join(names)} AND permanently delete their folders in ~/.nihil/workspaces?",
+            ["remove", *names, "--wipe", "--force"]))
 
     def action_browser(self) -> None:
         def open_ui(container):
