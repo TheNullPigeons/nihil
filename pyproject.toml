@@ -24,6 +24,7 @@ dev = [
 [project.scripts]
 nihil = "nihil.cli.controller:main"
 nh = "nihil.cli.controller:main"
+nht = "nihil.tui.app:main"
 
 [tool.coverage.run]
 source = ["nihil"]

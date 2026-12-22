@@ -34,6 +34,10 @@ from nihil.utils import NihilDoctor, log_command
 from nihil import __version__
 
 
+# Env var names whose values are never printed (recap, nht details).
+SECRET_ENV_KEY = re.compile(r"PASS|SECRET|TOKEN|KEY|PWD|CRED|AUTH|COOKIE", re.I)
+
+
 class NihilController:
     # Dockerfile per build variant (full uses the root Dockerfile), derived from
     # VARIANTS so every variant stays buildable. 'test' is build-only.
@@ -954,7 +958,7 @@ class NihilController:
         table.add_row("Browser UI", browser_ui_display)
         for i, (k, v) in enumerate(sorted(custom_env.items())):
             # The recap is often on screen or recorded: never print what looks like a secret.
-            shown = "***" if re.search(r"PASS|SECRET|TOKEN|KEY|PWD|CRED|AUTH|COOKIE", k, re.I) else v
+            shown = "***" if SECRET_ENV_KEY.search(k) else v
             table.add_row("Env" if i == 0 else "", f"{k}={shown}")
         if browser_ui_flag:
             if browser_ui_session:
@@ -3377,8 +3381,8 @@ class NihilController:
             return 1
 
 
-def main() -> int:
-    argv: List[str] = sys.argv[1:]
+def main(argv: Optional[List[str]] = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
     exit_code: int
     try:
         controller = NihilController()
