@@ -883,7 +883,7 @@ class TestResourcesUpdate:
         (upstream / "scripts" / "update.py").write_text(self.UPDATE_STUB)
         (upstream / "tool.bin").write_text("v1")
         (upstream / "notes.txt").write_text("upstream")
-        self._git(upstream, "init", "--quiet")
+        self._git(upstream, "init", "--quiet", "-b", "main")
         self._git(upstream, "add", "-A")
         self._git(upstream, "commit", "--quiet", "-m", "v1")
         self._git(tmp_path, "clone", "--quiet", str(upstream), str(clone))
@@ -891,8 +891,32 @@ class TestResourcesUpdate:
         controller = object.__new__(NihilController)
         controller.formatter = MagicMock()
         controller._loading = lambda message: nullcontext()
-        controller.config = SimpleNamespace(nihil_resources_path=clone)
+        controller.config = SimpleNamespace(nihil_resources_path=clone, image_channel="main")
         return upstream, clone, controller
+
+    def test_clone_follows_the_image_channel(self, tmp_path):
+        upstream, clone, controller = self._setup(tmp_path)
+        self._git(upstream, "switch", "--quiet", "-c", "dev")
+        (upstream / "dev-only.txt").write_text("dev")
+        self._git(upstream, "add", "-A")
+        self._git(upstream, "commit", "--quiet", "-m", "dev work")
+        self._git(upstream, "switch", "--quiet", "main")
+
+        controller.config.image_channel = "dev"
+        assert controller._resources_update(pinned=True) == 0
+        assert self._git(clone, "branch", "--show-current") == "dev"
+        assert (clone / "dev-only.txt").exists()
+
+        controller.config.image_channel = "main"
+        assert controller._resources_update(pinned=True) == 0
+        assert self._git(clone, "branch", "--show-current") == "main"
+        assert not (clone / "dev-only.txt").exists()
+
+        # Une branche de travail n'est jamais quittée.
+        self._git(clone, "switch", "--quiet", "-c", "my-work")
+        controller.config.image_channel = "dev"
+        assert controller._resources_follow_channel(clone) == 0
+        assert self._git(clone, "branch", "--show-current") == "my-work"
 
     def test_rewritten_upstream_history_resets_the_clone(self, tmp_path):
         upstream, clone, controller = self._setup(tmp_path)

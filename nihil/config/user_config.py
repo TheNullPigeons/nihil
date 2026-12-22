@@ -98,7 +98,7 @@ _CONFIG_COMMENT = """\
 # nihil_history.sync_hosts     : import hosts from NXC/Nmap into nihil-history
 # build.images_path           : path to nihil-images source directory (for nihil build)
 # image_sources.active         : upstream | personal
-# image_sources.channel        : main | dev (upstream images)
+# image_sources.channel        : main | dev (upstream images and nihil-resources branch)
 # image_sources.prompt_for_dev : offer the dev channel during interactive install
 # image_sources.personal_repo  : GitHub fork used for customized images
 # image_sources.personal_branch: branch used for customized images

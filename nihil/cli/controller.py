@@ -2559,6 +2559,7 @@ class NihilController:
                 self.config.set_image_channel(args.channel)
                 print(self.formatter.success(f"Upstream image channel: {args.channel}"))
                 print(self.formatter.info("Use 'nihil update' to pull images from this channel."))
+                print(self.formatter.info("Use 'nihil resources update' to move nihil-resources to this channel."))
             else:
                 print(self.formatter.info(f"Upstream image channel: {self.config.image_channel}"))
             return 0
@@ -2910,8 +2911,10 @@ class NihilController:
         print(self.formatter.info(f"Cloning {url} into {target} (with submodules)..."))
         try:
             with self._loading("Downloading nihil-resources..."):
+                # Canal dev : même branche que les images. Canal main : branche par défaut du dépôt.
+                branch = ["--branch", "dev"] if self.config.image_channel == "dev" else []
                 subprocess.run(
-                    ["git", "clone", "--quiet", "--recurse-submodules", url, str(target)],
+                    ["git", "clone", "--quiet", "--recurse-submodules", *branch, url, str(target)],
                     check=True,
                 )
         except subprocess.CalledProcessError as e:
@@ -2928,11 +2931,39 @@ class NihilController:
             ), file=sys.stderr)
             return 1
         self._resources_restore_managed(path)
+        rc = self._resources_follow_channel(path)
+        if rc != 0:
+            return rc
         rc = self._nihil_resources_pull(path, quiet=False, pinned=pinned)
         # --pinned : on s'arrête à ce que nihil-resources publie, sans rien prendre en amont.
         if rc != 0 or pinned:
             return rc
         return self._resources_refresh(path)
+
+    def _resources_follow_channel(self, path: Path) -> int:
+        """Bascule le clone sur la branche du canal d'images (main | dev)."""
+        import subprocess
+
+        def git(*args: str) -> subprocess.CompletedProcess:
+            return subprocess.run(["git", "-C", str(path), *args], capture_output=True, text=True)
+
+        channel = self.config.image_channel
+        current = git("branch", "--show-current").stdout.strip()
+        # Seul un clone posé sur l'autre canal est basculé : une branche de travail reste en place.
+        if current == channel or current not in ("main", "dev"):
+            return 0
+        with self._loading(f"Switching nihil-resources to the {channel} channel..."):
+            git("fetch", "--quiet", "origin")
+            result = git("switch", "--quiet", channel)
+        if result.returncode != 0:
+            print(self.formatter.error(
+                f"Could not switch nihil-resources to the {channel} channel (exit {result.returncode})."
+            ), file=sys.stderr)
+            if result.stderr.strip():
+                print(result.stderr.strip(), file=sys.stderr)
+            return result.returncode
+        print(self.formatter.info(f"nihil-resources switched to the {channel} channel."))
+        return 0
 
     def _resources_restore_managed(self, path: Path) -> None:
         """Annule les modifications locales des fichiers gérés par le catalogue.
