@@ -13,6 +13,7 @@ import subprocess
 import sys
 import webbrowser
 from datetime import datetime
+from pathlib import Path
 from typing import Dict, List, Optional
 
 from rich.markup import escape
@@ -30,6 +31,7 @@ from nihil import __version__
 from nihil.cli import controller as cli
 from nihil.features.browser_ui import load_password
 from nihil.features.images import VARIANTS
+from nihil.manager.manager import is_wireguard_config
 
 REFRESH_SECONDS = 3
 STATS_SECONDS = 2
@@ -175,6 +177,24 @@ def compute_stats(raw: dict) -> Dict[str, str]:
     }
 
 
+def vpn_status(manager, container) -> str:
+    """Tunnel state read inside a running container: config in use, interface, end of vpn.log."""
+    config = manager._running_vpn_config(container)
+    if config:
+        interface = Path(config).stem if is_wireguard_config(config) else "tun0"
+        code, output = container.exec_run(["ip", "-br", "addr", "show", interface])
+        link = output.decode("utf-8", errors="replace").strip() if code == 0 and output else "interface not up yet"
+        lines = [f"[green]Connected[/]  ({'WireGuard' if is_wireguard_config(config) else 'OpenVPN'})",
+                 f"  Config     {escape(config)}", f"  Interface  {escape(link)}"]
+    else:
+        lines = ["[red]Not connected[/]"]
+    if vpn_label(container) != "-":
+        lines.append(f"  Configured {vpn_label(container)} (mounted at creation; 'Connect configured VPN' brings it back)")
+    log = manager.vpn_log_tail(container, lines=15)
+    lines += ["", "[b cyan]/var/log/nihil/vpn.log[/]", escape(log) if log else "[dim]empty[/]"]
+    return "\n".join(lines)
+
+
 def _size(num: float) -> str:
     for unit in ("B", "KB", "MB", "GB"):
         if num < 1024:
@@ -266,6 +286,34 @@ class NewContainerScreen(ModalScreen[Optional[List[str]]]):
         self.dismiss(None)
 
 
+class VpnProfileScreen(ModalScreen[Optional[tuple]]):
+    """Pick a VPN profile for this session, like `nihil start <name> --vpn FILE`."""
+    BINDINGS = [Binding("escape", "dismiss(None)", "Cancel")]
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes="dialog form"):
+            yield Label("[b]Connect a VPN profile[/] (replaces the tunnel running in the container)")
+            yield Input(placeholder="path to a .ovpn or WireGuard .conf file", id="profile")
+            yield Input(placeholder="username, only for OpenVPN auth-user-pass (the password is asked in the terminal)", id="user")
+            yield Label("", id="error")
+            with Horizontal(classes="buttons"):
+                yield Button("Connect", id="connect", variant="primary")
+                yield Button("Cancel (Esc)", id="cancel")
+
+    @on(Input.Submitted)
+    @on(Button.Pressed, "#connect")
+    def _connect(self) -> None:
+        path = os.path.expanduser(self.query_one("#profile", Input).value.strip())
+        if not path.endswith((".ovpn", ".conf")) or not os.path.isfile(path):
+            self.query_one("#error", Label).update("[red]Give an existing .ovpn or .conf file.[/]")
+            return
+        self.dismiss((path, self.query_one("#user", Input).value.strip()))
+
+    @on(Button.Pressed, "#cancel")
+    def _cancel(self) -> None:
+        self.dismiss(None)
+
+
 HELP = """[b]Navigation[/]
   1 2 3  Dashboard / Containers / Images     Tab  move focus
   Enter  open the container page             Esc  back
@@ -275,6 +323,7 @@ HELP = """[b]Navigation[/]
   u      upgrade                 U  upgrade, pulling the latest image first
   d      remove (asks first)     w  remove and wipe its nihil workspace
   b      open the browser UI     n  new container
+  The container page also has a VPN tab: tunnel state and log, connect a profile, disconnect.
 [b]Images[/]
   i      install / update the variant      x  uninstall
 [b]Everywhere[/]
@@ -322,6 +371,13 @@ class ContainerScreen(Screen):
                 yield RichLog(id="log", highlight=False, markup=False, wrap=True, max_lines=5000)
             with TabPane("Stats", id="stats"):
                 yield Static("Stats are shown while the container runs.", id="stats-text")
+            with TabPane("VPN", id="vpn"):
+                with Horizontal(classes="buttons"):
+                    yield Button("Connect configured VPN", id="vpn-managed")
+                    yield Button("Connect a profile...", id="vpn-profile", variant="primary")
+                    yield Button("Disconnect", id="vpn-down", variant="error")
+                with VerticalScroll():
+                    yield Static("VPN state is shown while the container runs.", id="vpn-text")
         yield Footer()
 
     def on_mount(self) -> None:
@@ -354,13 +410,63 @@ class ContainerScreen(Screen):
 
     @on(Button.Pressed)
     def _button(self, event: Button.Pressed) -> None:
-        if event.button.id and event.button.id.startswith("act-"):
-            self.app.run_container_action(self.app.CONTAINER_KEYS[event.button.id[4:]])
+        button = event.button.id or ""
+        if button.startswith("act-"):
+            self.app.run_container_action(self.app.CONTAINER_KEYS[button[4:]])
+        elif button.startswith("vpn-"):
+            self.vpn_action(button[4:])
+
+    def vpn_action(self, action: str) -> None:
+        name = self.container.name
+        if self.container.status != "running":
+            self.app.notify(f"Start {name} first.", severity="warning")
+        elif action == "managed":
+            if vpn_label(self.container) == "-":
+                self.app.notify(f"{name} was not created with --vpn: connect a profile instead.", severity="warning")
+            else:
+                self.app.run_background(["start", name, "--no-shell"])  # brings the tunnel back if it is down
+        elif action == "down":
+            self.vpn_down()
+        else:
+            def done(choice: Optional[tuple]) -> None:
+                if not choice:
+                    return
+                path, user = choice
+                argv = ["start", name, "--vpn", path, "--no-shell"]
+                if user:
+                    self.app.run_cli(argv + ["--vpn-user", user])  # nihil asks for the password
+                else:
+                    self.app.run_background(argv)
+            self.app.push_screen(VpnProfileScreen(), done)
+
+    @work(thread=True, group="vpn-down")
+    def vpn_down(self) -> None:
+        self.app.manager.stop_vpn(self.container)
+        self.app.call_from_thread(self.app.notify, f"VPN stopped in {self.container.name}.")
+        self.load_vpn()
 
     def poll(self) -> None:
         self.load_logs()
-        if self.container.status == "running" and self.query_one("#pages", TabbedContent).active == "stats":
+        if self.container.status != "running":
+            return
+        active = self.query_one("#pages", TabbedContent).active
+        if active == "stats":
             self.load_stats()
+        elif active == "vpn":
+            self.load_vpn()
+
+    @on(TabbedContent.TabActivated, "#pages")
+    def _tab(self, event: TabbedContent.TabActivated) -> None:
+        if self.container.status == "running" and event.pane.id in ("stats", "vpn"):
+            (self.load_stats if event.pane.id == "stats" else self.load_vpn)()
+
+    @work(thread=True, exclusive=True, group="vpn")
+    def load_vpn(self) -> None:
+        try:
+            text = vpn_status(self.app.manager, self.container)
+        except Exception as exc:
+            text = f"Could not read the VPN state: {escape(str(exc))}"
+        self.app.call_from_thread(self.query_one("#vpn-text", Static).update, text)
 
     @work(thread=True, exclusive=True, group="logs")
     def load_logs(self) -> None:
@@ -401,7 +507,7 @@ class NihilTUI(App):
     .dialog { width: 90; height: auto; max-height: 90%; border: round $accent; background: $surface; padding: 1 2; }
     .form Input, .form Select { margin-bottom: 1; }
     .checks, .buttons { height: auto; }
-    ConfirmScreen, NewContainerScreen, HelpScreen { align: center middle; }
+    ConfirmScreen, NewContainerScreen, VpnProfileScreen, HelpScreen { align: center middle; }
     """
     # Keys usable on the container list and on a container page.
     CONTAINER_KEYS = {"e": "shell", "s": "start_stop", "r": "restart", "u": "upgrade", "U": "upgrade_pull",

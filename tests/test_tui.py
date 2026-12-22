@@ -201,8 +201,7 @@ async def test_stats_tab_shows_live_stats():
         await _settle(pilot)
         await pilot.press("enter")
         await _settle(pilot)
-        app.screen.query_one("#pages").active = "stats"
-        app.screen.load_stats()
+        app.screen.query_one("#pages").active = "stats"  # opening the tab loads the stats
         await _settle(pilot)
         assert "PIDS" in str(app.screen.query_one("#stats-text").render())
     box.stats.assert_called_with(stream=False)
@@ -379,3 +378,78 @@ async def test_footer_only_offers_keys_that_apply_to_the_current_view():
         await pilot.press("2", "enter")
         await _settle(pilot)
         assert app.check_action("remove", ()) and not app.check_action("install", ())
+
+
+def test_vpn_status_reads_the_tunnel_and_the_log():
+    box = _container("box", env=["NIHIL_VPN=managed", "NIHIL_VPN_TYPE=wireguard"])
+    box.exec_run.return_value = (0, b"wg0  UNKNOWN  10.8.0.2/32\n")
+    manager = _manager([box])
+    manager._running_vpn_config.return_value = "/opt/nihil/vpn/wg0.conf"
+    manager.vpn_log_tail.return_value = "[#] ip link add wg0 type wireguard"
+    text = tui.vpn_status(manager, box)
+    assert "Connected" in text and "WireGuard" in text and "10.8.0.2/32" in text and "ip link add wg0" in text
+    box.exec_run.assert_called_with(["ip", "-br", "addr", "show", "wg0"])
+
+    manager._running_vpn_config.return_value = None
+    manager.vpn_log_tail.return_value = ""
+    assert "Not connected" in tui.vpn_status(manager, box)
+
+
+@aio
+async def test_vpn_tab_actions(tmp_path):
+    profile = tmp_path / "lab.ovpn"
+    profile.write_text("client\n")
+    box = _container("box", env=["NIHIL_VPN=managed"])
+    app = _app([box])
+    app.manager._running_vpn_config.return_value = None
+    app.manager.vpn_log_tail.return_value = ""
+    async with app.run_test(size=(120, 40)) as pilot:
+        await _settle(pilot)
+        await pilot.press("enter")
+        await _settle(pilot)
+        page = app.screen
+        page.query_one("#pages").active = "vpn"
+        await _settle(pilot)
+        assert "Not connected" in str(page.query_one("#vpn-text").render())
+
+        page.vpn_action("managed")
+        app.run_background.assert_called_with(["start", "box", "--no-shell"])
+        page.vpn_action("down")
+        await _settle(pilot)
+        app.manager.stop_vpn.assert_called_once_with(box)
+
+        page.vpn_action("profile")
+        await pilot.pause()
+        app.screen.query_one("#profile").value = str(tmp_path / "missing.ovpn")
+        app.screen.query_one("#profile").focus()
+        await pilot.press("enter")
+        await pilot.pause()
+        assert "existing" in str(app.screen.query_one("#error").render())
+        app.screen.query_one("#profile").value = str(profile)
+        await pilot.press("enter")
+        await pilot.pause()
+        app.run_background.assert_called_with(["start", "box", "--vpn", str(profile), "--no-shell"])
+
+        page.vpn_action("profile")
+        await pilot.pause()
+        app.screen.query_one("#profile").value = str(profile)
+        app.screen.query_one("#user").value = "alice"
+        app.screen.query_one("#profile").focus()
+        await pilot.press("enter")
+        await pilot.pause()
+    app.run_cli.assert_called_once_with(["start", "box", "--vpn", str(profile), "--no-shell", "--vpn-user", "alice"])
+
+
+@aio
+async def test_vpn_actions_need_a_running_container():
+    box = _container("box", "exited", env=["NIHIL_VPN=managed"])
+    app = _app([box])
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await pilot.press("enter")
+        await _settle(pilot)
+        for action in ("managed", "down", "profile"):
+            app.screen.vpn_action(action)
+        await _settle(pilot)
+    app.run_background.assert_not_called()
+    app.manager.stop_vpn.assert_not_called()
