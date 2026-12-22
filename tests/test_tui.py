@@ -318,7 +318,7 @@ async def test_help_lists_every_binding():
         await pilot.press("escape")
         await pilot.pause()
     for binding in app.BINDINGS:
-        key = {"question_mark": "?", "slash": "/", "space": "Space", "escape": "Esc"}.get(binding.key, binding.key)
+        key = {"question_mark": "?", "slash": "/", "space": "Space", "escape": "Esc", "colon": ":"}.get(binding.key, binding.key)
         assert f" {key} " in tui.HELP.replace("\n", " "), binding.key
 
 
@@ -566,3 +566,74 @@ def test_bar_graph_uses_an_absolute_scale():
     assert tui.bar_graph([0.04, 0.04, 0.04]) == "▁▁▁"  # flat and low stays low (no auto-zoom)
     assert tui.bar_graph([0, 50, 100]) == "▁▅█"
     assert tui.bar_graph([100, 200]) == "▅█"  # several cores: the scale grows to the peak
+
+
+HOSTS = b"127.0.0.1\tlocalhost\n# comment\n::1\tlocalhost ip6-localhost\n172.17.0.2\tbox\n\n10.10.11.42 dc01.corp.local corp.local # lab\n"
+
+
+def test_hosts_parsing_and_validation():
+    assert tui.parse_hosts(HOSTS.decode())[3] == ["10.10.11.42 dc01.corp.local corp.local # lab", "10.10.11.42",
+                                                 "dc01.corp.local corp.local"]
+    assert len(tui.parse_hosts(HOSTS.decode())) == 4
+    assert tui.hosts_line(" 10.0.0.5 ", "dc01.corp.local  corp.local") == "10.0.0.5\tdc01.corp.local corp.local"
+    assert tui.hosts_line("fe80::1", "a_b") == "fe80::1\ta_b"
+    for address, names in (("10.0.0.300", "a"), ("10.0.0.5", ""), ("10.0.0.5", "a;reboot"), ("10.0.0.5", "$(id)"),
+                            ("10.0.0.5 evil", "a"), ("10.0.0.5", "-rf")):
+        with pytest.raises(ValueError):
+            tui.hosts_line(address, names)
+
+
+@aio
+async def test_hosts_tab_lists_adds_and_removes_entries():
+    box = _container("box")
+    box.exec_run.return_value = (0, HOSTS)
+    app = _app([box])
+    async with app.run_test(size=(120, 40)) as pilot:
+        await _settle(pilot)
+        await pilot.press("enter")
+        await _settle(pilot)
+        page = app.screen
+        page.query_one("#pages").active = "hosts"
+        await _settle(pilot)
+        table = page.query_one("#hosts-table")
+        assert table.row_count == 4
+
+        page.hosts_action("add")
+        await pilot.pause()
+        app.screen.query_one("#address").value = "10.0.0.9"
+        app.screen.query_one("#names").value = "web.corp.local; reboot"
+        app.screen.query_one("#address").focus()
+        await pilot.press("enter")
+        await pilot.pause()
+        assert "hostnames" in str(app.screen.query_one("#error").render())
+        app.screen.query_one("#names").value = "web.corp.local"
+        await pilot.press("enter")
+        await _settle(pilot)
+        add = [c.args[0] for c in box.exec_run.call_args_list if c.args[0][0] == "sh"][-1]
+        assert add[-1] == "10.0.0.9\tweb.corp.local" and "$1" in add[2]
+
+        table.move_cursor(row=3)
+        page.hosts_action("del")
+        await pilot.pause()
+        await pilot.press("y")
+        await _settle(pilot)
+        remove = [c.args[0] for c in box.exec_run.call_args_list if c.args[0][0] == "sh"][-1]
+        assert remove[-1] == "10.10.11.42 dc01.corp.local corp.local # lab" and "grep -vxF" in remove[2]
+        assert "sed -i" not in remove[2]  # /etc/hosts is a bind mount
+
+
+@aio
+async def test_command_runs_in_the_background():
+    app = _app([_container("box"), _container("off", "exited")])
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await pilot.press("colon")
+        await pilot.pause()
+        app.screen.query_one("#command").value = "nmap -sV '10.0.0.5'"
+        await pilot.press("enter")
+        await pilot.pause()
+        app.run_background.assert_called_once_with(["exec", "box", "--", "nmap", "-sV", "10.0.0.5"])
+        await pilot.press("down", "colon")  # stopped container: nothing to run in
+        await pilot.pause()
+        assert not isinstance(app.screen, tui.CommandScreen)
+    assert app.run_background.call_count == 1

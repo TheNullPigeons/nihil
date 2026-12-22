@@ -6,6 +6,7 @@ Activity panel) when the command needs no input, in the real terminal otherwise 
 new container that opens a shell, uninstall).
 """
 
+import ipaddress
 import os
 import re
 import shlex
@@ -177,6 +178,28 @@ def stats_numbers(raw: dict) -> Dict[str, float]:
             "rx": rx, "tx": tx, "pids": (raw.get("pids_stats") or {}).get("current", "-")}
 
 
+HOSTNAME = re.compile(r"^[A-Za-z0-9_]([A-Za-z0-9_.-]{0,251}[A-Za-z0-9_])?$")
+
+
+def parse_hosts(text: str) -> List[List[str]]:
+    """[line, address, names] for each entry of an /etc/hosts file (comments and blanks skipped)."""
+    entries = []
+    for line in text.splitlines():
+        fields = line.split("#", 1)[0].split()
+        if len(fields) >= 2:
+            entries.append([line, fields[0], " ".join(fields[1:])])
+    return entries
+
+
+def hosts_line(address: str, names: str) -> str:
+    """Validated `address<TAB>names` line; raises ValueError on anything that is not an IP and hostnames."""
+    ipaddress.ip_address(address.strip())
+    hostnames = names.split()
+    if not hostnames or not all(HOSTNAME.match(name) for name in hostnames):
+        raise ValueError("Give one or more hostnames (letters, digits, '.', '-', '_').")
+    return f"{address.strip()}\t{' '.join(hostnames)}"
+
+
 BARS = "▁▂▃▄▅▆▇█"  # 0 still draws a baseline, so an idle graph stays visible
 
 
@@ -333,6 +356,49 @@ class VpnProfileScreen(ModalScreen[Optional[tuple]]):
         self.dismiss(None)
 
 
+class HostsEntryScreen(ModalScreen[Optional[str]]):
+    BINDINGS = [Binding("escape", "dismiss(None)", "Cancel")]
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes="dialog form"):
+            yield Label("[b]Add an /etc/hosts entry[/]")
+            yield Input(placeholder="IP address, e.g. 10.10.11.42", id="address")
+            yield Input(placeholder="hostnames, e.g. dc01.corp.local corp.local", id="names")
+            yield Label("", id="error")
+            with Horizontal(classes="buttons"):
+                yield Button("Add", id="add", variant="primary")
+                yield Button("Cancel (Esc)", id="cancel")
+
+    @on(Input.Submitted)
+    @on(Button.Pressed, "#add")
+    def _add(self) -> None:
+        try:
+            self.dismiss(hosts_line(self.query_one("#address", Input).value, self.query_one("#names", Input).value))
+        except ValueError as exc:
+            self.query_one("#error", Label).update(f"[red]{escape(str(exc))}[/]")
+
+    @on(Button.Pressed, "#cancel")
+    def _cancel(self) -> None:
+        self.dismiss(None)
+
+
+class CommandScreen(ModalScreen[Optional[str]]):
+    BINDINGS = [Binding("escape", "dismiss(None)", "Cancel")]
+
+    def __init__(self, name: str) -> None:
+        super().__init__()
+        self.container_name = name
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes="dialog form"):
+            yield Label(f"[b]Run a command in {escape(self.container_name)}[/] (output in Activity, no input)")
+            yield Input(placeholder="e.g. nmap -sV 10.10.11.42", id="command")
+
+    @on(Input.Submitted)
+    def _run(self, event: Input.Submitted) -> None:
+        self.dismiss(event.value.strip() or None)
+
+
 HELP = """[b]Navigation[/]
   1 2 3  Dashboard / Containers / Images     Tab  move focus
   Enter  open the container page             Esc  back
@@ -342,9 +408,11 @@ HELP = """[b]Navigation[/]
   u      upgrade                 U  upgrade, pulling the latest image first
   d      remove (asks first)     w  remove and wipe its nihil workspace
   b      open the browser UI     n  new container
+  :      run one command in the container (no input; output in Activity)
   Space  mark / unmark (s r u U d w then act on every marked container)
   /      filter the list            Esc  clear the filter, then the marks
-  The container page also has a VPN tab: tunnel state and log, connect a profile, disconnect.
+  The container page also has a Hosts tab (/etc/hosts entries: add, remove) and a VPN tab
+  (tunnel state and log, connect a profile, disconnect).
 [b]Images[/]
   i      install / update the variant      x  uninstall
 [b]Everywhere[/]
@@ -397,6 +465,12 @@ class ContainerScreen(Screen):
             with TabPane("Stats", id="stats"):
                 yield Static("Stats are shown while the container runs.", id="stats-text")
                 yield Static("", id="graphs")
+            with TabPane("Hosts", id="hosts"):
+                with Horizontal(classes="buttons"):
+                    yield Button("Add entry", id="hosts-add", variant="primary")
+                    yield Button("Remove selected", id="hosts-del", variant="error")
+                    yield Label("  [dim]/etc/hosts of the container, kept across nihil stop/start[/]")
+                yield DataTable(id="hosts-table", cursor_type="row")
             with TabPane("VPN", id="vpn"):
                 with Horizontal(classes="buttons"):
                     yield Button("Connect configured VPN", id="vpn-managed")
@@ -410,6 +484,7 @@ class ContainerScreen(Screen):
         self.title = f"nht · {self.container.name}"
         self.query_one("#env", DataTable).add_columns("KEY", "VALUE", "SET BY")
         self.query_one("#mounts-table", DataTable).add_columns("TYPE", "SOURCE", "DESTINATION", "MODE")
+        self.query_one("#hosts-table", DataTable).add_columns("ADDRESS", "NAMES")
         self.show(self.container)
         self.load_logs()
         self.set_interval(STATS_SECONDS, self.poll)
@@ -441,6 +516,48 @@ class ContainerScreen(Screen):
             self.app.run_container_action(self.app.CONTAINER_KEYS[button[4:]])
         elif button.startswith("vpn-"):
             self.vpn_action(button[4:])
+        elif button.startswith("hosts-"):
+            self.hosts_action(button[6:])
+
+    def hosts_action(self, action: str) -> None:
+        if self.container.status != "running":
+            self.app.notify(f"Start {self.container.name} first.", severity="warning")
+            return
+        if action == "add":
+            def added(line: Optional[str]) -> None:
+                if line:
+                    # The line goes in as an argument, never through the shell's parser.
+                    self.edit_hosts(["sh", "-c", 'printf "%s\\n" "$1" >> /etc/hosts', "sh", line])
+            self.app.push_screen(HostsEntryScreen(), added)
+            return
+        table = self.query_one("#hosts-table", DataTable)
+        if not table.row_count:
+            return
+        line = table.coordinate_to_cell_key(table.cursor_coordinate).row_key.value
+        def confirmed(yes: Optional[bool]) -> None:
+            if yes:
+                # /etc/hosts is bind-mounted by Docker: rewrite it in place, no rename (sed -i fails).
+                self.edit_hosts(["sh", "-c", 'grep -vxF -- "$1" /etc/hosts > /tmp/.nihil_hosts; '
+                                 'cat /tmp/.nihil_hosts > /etc/hosts; rm -f /tmp/.nihil_hosts', "sh", line])
+        self.app.push_screen(ConfirmScreen(f"Remove '{line.strip()}' from /etc/hosts?"), confirmed)
+
+    @work(thread=True, group="hosts-edit")
+    def edit_hosts(self, command: List[str]) -> None:
+        code, output = self.container.exec_run(command)
+        if code != 0:
+            self.app.call_from_thread(self.app.notify, f"/etc/hosts not changed: {output.decode(errors='replace')}",
+                                      severity="error")
+        self.load_hosts()
+
+    @work(thread=True, exclusive=True, group="hosts")
+    def load_hosts(self) -> None:
+        code, output = self.container.exec_run(["cat", "/etc/hosts"])
+        entries = parse_hosts(output.decode("utf-8", errors="replace")) if code == 0 and output else []
+        self.app.call_from_thread(self._show_hosts, entries)
+
+    def _show_hosts(self, entries) -> None:
+        self.app._fill(self.query_one("#hosts-table", DataTable),
+                       [(line, [escape(address), escape(names)]) for line, address, names in entries])
 
     def vpn_action(self, action: str) -> None:
         name = self.container.name
@@ -483,8 +600,9 @@ class ContainerScreen(Screen):
 
     @on(TabbedContent.TabActivated, "#pages")
     def _tab(self, event: TabbedContent.TabActivated) -> None:
-        if self.container.status == "running" and event.pane.id in ("stats", "vpn"):
-            (self.load_stats if event.pane.id == "stats" else self.load_vpn)()
+        loaders = {"stats": self.load_stats, "vpn": self.load_vpn, "hosts": self.load_hosts}
+        if self.container.status == "running" and event.pane.id in loaders:
+            loaders[event.pane.id]()
 
     @work(thread=True, exclusive=True, group="vpn")
     def load_vpn(self) -> None:
@@ -547,11 +665,13 @@ class NihilTUI(App):
     .dialog { width: 90; height: auto; max-height: 90%; border: round $accent; background: $surface; padding: 1 2; }
     .form Input, .form Select { margin-bottom: 1; }
     .checks, .buttons { height: auto; }
-    ConfirmScreen, NewContainerScreen, VpnProfileScreen, HelpScreen { align: center middle; }
+    ConfirmScreen, NewContainerScreen, VpnProfileScreen, HostsEntryScreen, CommandScreen, HelpScreen {
+        align: center middle;
+    }
     """
     # Keys usable on the container list and on a container page.
     CONTAINER_KEYS = {"e": "shell", "s": "start_stop", "r": "restart", "u": "upgrade", "U": "upgrade_pull",
-                      "d": "remove", "w": "remove_wipe", "b": "browser"}
+                      "d": "remove", "w": "remove_wipe", "b": "browser", ":": "command"}
     BINDINGS = [
         Binding("1", "view('dashboard')", "Dashboard", show=False),
         Binding("2", "view('containers')", "Containers", show=False),
@@ -564,6 +684,7 @@ class NihilTUI(App):
         Binding("d", "remove", "Remove"),
         Binding("w", "remove_wipe", "Remove+wipe", show=False),
         Binding("b", "browser", "Browser UI", show=False),
+        Binding("colon", "command", "Command", show=False),
         Binding("n", "new", "New"),
         Binding("slash", "filter", "Filter"),
         Binding("space", "mark", "Mark", show=False),
@@ -993,6 +1114,20 @@ class NihilTUI(App):
             password = load_password(container.name)
             self.notify(url + (f"  root:{password}" if password else ""), timeout=10)
         self._with_container(open_ui)
+
+    def action_command(self) -> None:
+        def ask(container):
+            if container.status != "running":
+                self.notify(f"Start {container.name} first.", severity="warning")
+                return
+            def done(command: Optional[str]) -> None:
+                if command:
+                    try:
+                        self.run_background(["exec", container.name, "--", *shlex.split(command)])
+                    except ValueError as exc:
+                        self.notify(f"Invalid command: {exc}", severity="error")
+            self.push_screen(CommandScreen(container.name), done)
+        self._with_container(ask)
 
     def action_new(self) -> None:
         def done(argv: Optional[List[str]]) -> None:
