@@ -9,7 +9,8 @@ import pytest
 
 from nihil.manager.manager import NihilManager
 from nihil.tui import app as tui
-from nihil.tui.app import NihilTUI, container_details, container_row
+from nihil.tui.app import NihilTUI, compute_stats, container_overview, container_row, env_rows, mount_rows
+
 
 def aio(test):
     """Run an async test without adding pytest-asyncio."""
@@ -26,11 +27,17 @@ def _container(name, status="running", env=(), network="bridge"):
     container = MagicMock()
     container.name, container.status, container.short_id = name, status, f"{name}-id"
     container.attrs = {
-        "Config": {"Image": IMAGES["full"], "Env": list(env), "Cmd": None},
-        "HostConfig": {"NetworkMode": network},
-        "Mounts": [{"Destination": "/workspace", "Source": f"/home/u/.nihil/workspaces/{name}"}],
+        "Created": "2026-12-01T10:00:00.123Z",
+        "State": {"StartedAt": "2026-12-01T10:00:01Z", "FinishedAt": "0001-01-01T00:00:00Z", "ExitCode": 0},
+        "Config": {"Image": IMAGES["full"], "Env": list(env), "Cmd": None, "Hostname": name},
+        "HostConfig": {"NetworkMode": network, "CapAdd": ["NET_ADMIN"], "Devices": [{"PathOnHost": "/dev/net/tun"}]},
+        "NetworkSettings": {"Networks": {"bridge": {"IPAddress": "172.17.0.2"}},
+                            "Ports": {"6950/tcp": [{"HostIp": "127.0.0.1", "HostPort": "6950"}]}},
+        "Mounts": [{"Type": "bind", "Source": f"/home/u/.nihil/workspaces/{name}", "Destination": "/workspace", "RW": True},
+                   {"Type": "bind", "Source": "/home/u/vpn/wg0.conf", "Destination": "/opt/nihil/vpn/wg0.conf", "RW": False}],
     }
     container.logs.return_value = b"[NIHIL] ready\n"
+    container.stats.return_value = {}
     return container
 
 
@@ -42,26 +49,50 @@ def _manager(containers):
     full = SimpleNamespace(id="sha256:full", short_id="sha256:full", tags=[IMAGES["full"]], attrs={"Size": 2 * 1024 ** 3})
     manager.list_images.return_value = [full]
     manager.get_image_usage.return_value = {"sha256:full": [c.name for c in containers]}
+    manager.client.version.return_value = {"Version": "29.1", "Os": "linux", "Arch": "amd64"}
     return manager
 
 
-def test_rows_and_details_show_vpn_browser_ui_and_mask_secrets(monkeypatch):
+# ----- pure helpers ----------------------------------------------------------------
+
+def test_overview_env_and_mounts(monkeypatch):
     monkeypatch.setattr(tui, "load_password", lambda name: "pw123")
     box = _container("box", env=["NIHIL_VPN=managed", "NIHIL_VPN_TYPE=wireguard", "NIHIL_BROWSER_UI=1",
                                  "NIHIL_BROWSER_UI_PORT=6950", "API_TOKEN=tok", "TARGET=10.0.0.5"])
+    manager = _manager([box])
 
-    row = container_row(_manager([box]), box)
-    details = container_details(_manager([box]), box)
+    assert container_row(manager, box)[2:] == ["full:dev", "bridge", "WireGuard", "6950"]
+    overview = container_overview(manager, box)
+    for expected in ("2026-12-01 10:00:01", "NET_ADMIN", "/dev/net/tun", "172.17.0.2", "127.0.0.1:6950 → 6950/tcp",
+                     "WireGuard", "root:pw123", "/home/u/.nihil/workspaces/box"):
+        assert expected in overview
+    assert env_rows(box) == [["API_TOKEN", "***", "user"], ["TARGET", "10.0.0.5", "user"]]
+    assert ["NIHIL_VPN_TYPE", "wireguard", "nihil"] in env_rows(box, include_internal=True)
+    assert mount_rows(box)[1] == ["bind", "/home/u/vpn/wg0.conf", "/opt/nihil/vpn/wg0.conf", "ro"]
 
-    assert row[0] == "box" and row[2] == "full:dev" and row[4] == "WireGuard" and row[5] == "6950"
-    assert "http://127.0.0.1:6950" in details and "root:pw123" in details
-    assert "TARGET=10.0.0.5" in details and "API_TOKEN=***" in details and "tok" not in details.replace("TOKEN", "")
-    assert "NIHIL_VPN" not in details
+
+def test_compute_stats_matches_docker_cli_maths():
+    raw = {
+        "cpu_stats": {"cpu_usage": {"total_usage": 2_000}, "system_cpu_usage": 20_000, "online_cpus": 4},
+        "precpu_stats": {"cpu_usage": {"total_usage": 1_000}, "system_cpu_usage": 10_000},
+        "memory_stats": {"usage": 600 * 1024 ** 2, "limit": 1024 ** 3, "stats": {"inactive_file": 88 * 1024 ** 2}},
+        "networks": {"eth0": {"rx_bytes": 2048, "tx_bytes": 1024}},
+        "pids_stats": {"current": 12},
+    }
+    stats = compute_stats(raw)
+    assert stats["cpu"] == "40.0 %"
+    assert stats["memory"] == "512.0 MB / 1.0 GB  (50.0 %)"
+    assert stats["network"] == "↓ 2.0 KB   ↑ 1.0 KB"
+    assert stats["pids"] == "12"
+    assert compute_stats({})["cpu"] == "0.0 %"
 
 
-async def _started(containers):
+# ----- app -------------------------------------------------------------------------
+
+def _app(containers):
     app = NihilTUI(manager=_manager(containers))
     app.run_cli = MagicMock()
+    app.run_background = MagicMock()
     return app
 
 
@@ -70,111 +101,200 @@ async def _settle(pilot):
     await pilot.pause()
 
 
-@pytest.mark.parametrize("status,key,expected,pause", [
-    ("running", "s", ["stop", "box"], True),
-    ("exited", "s", ["start", "box", "--no-shell"], True),
-    ("running", "enter", ["exec", "box"], False),
-    ("exited", "enter", ["start", "box"], False),
-    ("running", "r", ["restart", "box", "--no-shell"], True),
-    ("running", "u", ["upgrade", "box"], True),
-    ("running", "U", ["upgrade", "box", "--pull"], True),
-    ("running", "w", ["remove", "box", "--wipe"], True),
-    ("running", "i", ["info", "--containers", "box"], True),
+@pytest.mark.parametrize("status,key,expected", [
+    ("running", "s", ["stop", "box"]),
+    ("exited", "s", ["start", "box", "--no-shell"]),
+    ("running", "r", ["restart", "box", "--no-shell"]),
+    ("running", "u", ["upgrade", "box"]),
+    ("running", "U", ["upgrade", "box", "--pull"]),
 ])
 @aio
-async def test_container_keys_run_the_matching_nihil_command(status, key, expected, pause):
-    app = await _started([_container("box", status)])
+async def test_list_keys_run_nihil_in_the_background(status, key, expected):
+    app = _app([_container("box", status)])
     async with app.run_test() as pilot:
         await _settle(pilot)
         await pilot.press(key)
         await pilot.pause()
-    app.run_cli.assert_called_once_with(expected, **({} if pause else {"pause": False}))
+    app.run_background.assert_called_once_with(expected)
+    app.run_cli.assert_not_called()
 
 
+@pytest.mark.parametrize("status,expected", [("running", ["exec", "box"]), ("exited", ["start", "box"])])
 @aio
-async def test_remove_asks_first_and_dialog_keys_do_not_leak():
-    app = await _started([_container("box"), _container("other")])
+async def test_shell_runs_in_the_terminal(status, expected):
+    app = _app([_container("box", status)])
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("d")
+        await pilot.press("e")
+        await pilot.pause()
+    app.run_cli.assert_called_once_with(expected, pause=False)
+
+
+@pytest.mark.parametrize("key,expected", [("d", ["remove", "box", "--force"]), ("w", ["remove", "box", "--wipe", "--force"])])
+@aio
+async def test_remove_asks_first_and_dialog_keys_do_not_leak(key, expected):
+    app = _app([_container("box"), _container("other")])
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await pilot.press(key)
         await pilot.pause()
         await pilot.press("s")  # must not stop the container behind the dialog
         await pilot.pause()
-        app.run_cli.assert_not_called()
+        app.run_background.assert_not_called()
         await pilot.press("y")
         await pilot.pause()
-    app.run_cli.assert_called_once_with(["remove", "box", "--force"])
+    app.run_background.assert_called_once_with(expected)
 
 
 @aio
 async def test_remove_cancelled():
-    app = await _started([_container("box")])
+    app = _app([_container("box")])
     async with app.run_test() as pilot:
         await _settle(pilot)
         await pilot.press("d", "escape")
         await pilot.pause()
-    app.run_cli.assert_not_called()
+    app.run_background.assert_not_called()
 
 
 @aio
-async def test_new_container_validates_options_then_starts():
-    app = await _started([])
+async def test_enter_opens_the_container_page_with_scrollable_tabs_and_actions():
+    box = _container("box", env=[f"VAR{i}=value{i}" for i in range(60)])
+    app = _app([box, _container("other")])
+    async with app.run_test(size=(120, 30)) as pilot:
+        await _settle(pilot)
+        await pilot.press("enter")
+        await _settle(pilot)
+        assert isinstance(app.screen, tui.ContainerScreen) and app.screen.container is box
+        assert app.screen.query_one("#env").row_count == 60  # nothing cut off: the table scrolls
+        box.logs.assert_called()
+        await pilot.press("s")  # acts on the page's container
+        await pilot.pause()
+        app.run_background.assert_called_once_with(["stop", "box"])
+        await pilot.click("#act-r")
+        await pilot.pause()
+        app.run_background.assert_called_with(["restart", "box", "--no-shell"])
+        await pilot.press("escape")
+        await pilot.pause()
+        assert not isinstance(app.screen, tui.ContainerScreen)
+
+
+@aio
+async def test_container_page_closes_when_the_container_disappears():
+    box = _container("box")
+    app = _app([box])
     async with app.run_test() as pilot:
+        await _settle(pilot)
+        await pilot.press("enter")
+        await _settle(pilot)
+        app.manager.list_containers.return_value = []
+        app.action_refresh()
+        await _settle(pilot)
+        assert not isinstance(app.screen, tui.ContainerScreen)
+
+
+@aio
+async def test_stats_tab_shows_live_stats():
+    box = _container("box")
+    box.stats.return_value = {"pids_stats": {"current": 7}}
+    app = _app([box])
+    async with app.run_test(size=(120, 30)) as pilot:
+        await _settle(pilot)
+        await pilot.press("enter")
+        await _settle(pilot)
+        app.screen.query_one("#pages").active = "stats"
+        app.screen.load_stats()
+        await _settle(pilot)
+        assert "PIDS" in str(app.screen.query_one("#stats-text").render())
+    box.stats.assert_called_with(stream=False)
+
+
+@aio
+async def test_new_container_form_builds_the_start_command():
+    app = _app([])
+    async with app.run_test(size=(120, 50)) as pilot:
         await _settle(pilot)
         await pilot.press("n")
         await pilot.pause()
-        await pilot.press(*"lab")
-        await pilot.press("tab", *"--bogus")
+        form = app.screen
+        form.query_one("#name").value = "lab"
+        form.query_one("#image").value = "ad"
+        form.query_one("#vpn").value = "/tmp/wg0.conf"
+        form.query_one("#mux").value = "zellij"
+        form.query_one("#browser-ui").value = True
+        form.query_one("#extra").value = "--bogus"
+        form.query_one("#name").focus()
         await pilot.press("enter")
         await pilot.pause()
-        app.run_cli.assert_not_called()  # invalid option: the dialog stays open
-        options = app.screen.query_one("#options")
-        options.value = "--image ad --zellij --no-shell"
+        assert "Invalid" in str(form.query_one("#error").render())
+        form.query_one("#extra").value = "--env TARGET=10.0.0.5"
         await pilot.press("enter")
         await pilot.pause()
-    app.run_cli.assert_called_once_with(["start", "lab", "--image", "ad", "--zellij", "--no-shell"], pause=True)
+    app.run_cli.assert_called_once_with(
+        ["start", "lab", "--image", "ad", "--vpn", "/tmp/wg0.conf", "--zellij", "--browser-ui", "--env", "TARGET=10.0.0.5"],
+        pause=False)
 
 
 @aio
-async def test_images_tab_installs_missing_variants_and_uninstalls_installed_ones():
-    app = await _started([_container("box")])
+async def test_new_container_without_shell_runs_in_the_background():
+    app = _app([])
+    async with app.run_test(size=(120, 50)) as pilot:
+        await _settle(pilot)
+        await pilot.press("n")
+        await pilot.pause()
+        app.screen.query_one("#name").value = "lab"
+        app.screen.query_one("#shell").value = False
+        app.screen.query_one("#name").focus()
+        await pilot.press("enter")
+        await pilot.pause()
+    app.run_background.assert_called_once_with(["start", "lab", "--no-shell"])
+
+
+@aio
+async def test_images_view_installs_and_uninstalls():
+    app = _app([_container("box")])
     async with app.run_test() as pilot:
         await _settle(pilot)
-        app.query_one("#tabs").active = "tab-images"
+        await pilot.press("3")
         await pilot.pause()
         table = app.query_one("#images")
-        table.focus()
-        assert [table.get_row_at(i)[2] for i in range(table.row_count)][:2] == ["[green]installed[/]", "[dim]not installed[/]"]
-        await pilot.press("x")  # cursor on full (installed)
-        await pilot.press("down", "i")  # ad (not installed)
+        assert [table.get_row_at(i)[2] for i in range(2)] == ["[green]installed[/]", "[dim]not installed[/]"]
+        await pilot.press("x")  # full: installed
+        await pilot.press("down", "i")  # ad: not installed
+        await pilot.press("s")  # container keys do nothing outside the containers view
         await pilot.pause()
-    assert [c.args[0] for c in app.run_cli.call_args_list] == [["uninstall", IMAGES["full"]], ["install", "ad"]]
+    app.run_cli.assert_called_once_with(["uninstall", IMAGES["full"]])
+    app.run_background.assert_called_once_with(["install", "ad"])
 
 
 @aio
-async def test_logs_and_browser_ui(monkeypatch):
+async def test_dashboard_summarises_containers_images_and_engine():
+    app = _app([_container("a"), _container("b", "exited", env=["NIHIL_VPN=managed"])])
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await pilot.press("1")
+        await pilot.pause()
+        text = str(app.query_one("#dashboard-text").render())
+    assert "Running      1" in text and "Stopped      1" in text and "With VPN     b" in text
+    assert "29.1" in text and "2.0 GB" in text
+
+
+@aio
+async def test_browser_ui_opens_the_url(monkeypatch):
     opened = []
     monkeypatch.setattr(tui.webbrowser, "open", opened.append)
     monkeypatch.setattr(tui, "load_password", lambda name: None)
-    box = _container("box", env=["NIHIL_BROWSER_UI=1", "NIHIL_BROWSER_UI_PORT=6950"])
-    app = await _started([box])
+    app = _app([_container("box", env=["NIHIL_BROWSER_UI=1", "NIHIL_BROWSER_UI_PORT=6950"])])
     async with app.run_test() as pilot:
         await _settle(pilot)
         await pilot.press("b")
-        await pilot.press("l")
         await pilot.pause()
-        assert isinstance(app.screen, tui.LogsScreen)
-        box.logs.assert_called_once_with(tail=500)
-        await pilot.press("escape")
-        await pilot.pause()
-        assert not isinstance(app.screen, tui.LogsScreen)
     assert opened == ["http://127.0.0.1:6950"]
 
 
 @aio
 async def test_cursor_stays_on_the_same_container_after_refresh():
     containers = [_container("a"), _container("b")]
-    app = await _started(containers)
+    app = _app(containers)
     async with app.run_test() as pilot:
         await _settle(pilot)
         await pilot.press("down")
@@ -183,7 +303,50 @@ async def test_cursor_stays_on_the_same_container_after_refresh():
         await _settle(pilot)
         await pilot.press("s")
         await pilot.pause()
-    app.run_cli.assert_called_once_with(["stop", "b"])
+    app.run_background.assert_called_once_with(["stop", "b"])
+
+
+@aio
+async def test_help_lists_every_binding():
+    app = _app([_container("box")])
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await pilot.press("question_mark")
+        await pilot.pause()
+        assert isinstance(app.screen, tui.HelpScreen)
+        await pilot.press("escape")
+        await pilot.pause()
+    for binding in app.BINDINGS:
+        key = {"question_mark": "?"}.get(binding.key, binding.key)
+        assert f" {key} " in tui.HELP.replace("\n", " "), binding.key
+
+
+@aio
+async def test_run_background_streams_output_and_reports_the_exit_code(monkeypatch):
+    app = NihilTUI(manager=_manager([]))
+    calls = []
+
+    class FakeProc:
+        def __init__(self, argv, **kwargs):
+            calls.append((argv, kwargs))
+            self.stdout = iter(["\x1b[32mstopped\x1b[0m\n"])
+
+        def wait(self):
+            return 3
+
+    monkeypatch.setattr(tui.subprocess, "Popen", FakeProc)
+    notes = []
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        monkeypatch.setattr(app, "notify", lambda msg, **kw: notes.append((msg, kw)))
+        app.run_background(["stop", "box"])
+        await _settle(pilot)
+        log = "\n".join(str(line.text) for line in app.query_one("#activity").lines)
+        assert not app.query_one("#activity").has_class("hidden")
+    argv, kwargs = calls[0]
+    assert argv[-2:] == ["stop", "box"] and kwargs["stdin"] is tui.subprocess.DEVNULL
+    assert "$ nihil stop box" in log and "stopped" in log and "\x1b" not in log
+    assert notes[-1][1].get("severity") == "error" and "exit 3" in notes[-1][0]
 
 
 def test_run_cli_suspends_runs_nihil_and_refreshes(monkeypatch):
@@ -194,25 +357,25 @@ def test_run_cli_suspends_runs_nihil_and_refreshes(monkeypatch):
     monkeypatch.setattr(tui.cli, "main", lambda argv: ran.append(argv) or 0)
     monkeypatch.setattr("builtins.input", lambda prompt: "")
 
-    app.run_cli(["doctor"])
+    app.run_cli(["uninstall", "full"])
 
-    assert ran == [["doctor"]]
+    assert ran == [["uninstall", "full"]]
     app.suspend.assert_called_once()
     app.action_refresh.assert_called_once()
 
 
 @aio
-async def test_help_lists_every_binding_and_closes():
-    app = await _started([_container("box")])
+async def test_footer_only_offers_keys_that_apply_to_the_current_view():
+    app = _app([_container("box")])
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("question_mark")
+        assert app.check_action("start_stop", ()) and not app.check_action("install", ())
+        await pilot.press("3")
         await pilot.pause()
-        assert isinstance(app.screen, tui.HelpScreen)
-        for binding in app.BINDINGS:
-            key = {"enter": "Enter", "question_mark": "?"}.get(binding.key, binding.key)
-            assert f"  {key} " in tui.HELP or f" {key}  " in tui.HELP, binding.key
-        await pilot.press("escape")
+        assert not app.check_action("start_stop", ()) and app.check_action("install", ())
+        await pilot.press("1")
         await pilot.pause()
-        assert not isinstance(app.screen, tui.HelpScreen)
-    app.run_cli.assert_not_called()
+        assert not app.check_action("remove", ()) and not app.check_action("uninstall", ())
+        await pilot.press("2", "enter")
+        await _settle(pilot)
+        assert app.check_action("remove", ()) and not app.check_action("install", ())

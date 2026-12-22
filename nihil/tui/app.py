@@ -1,31 +1,45 @@
-"""nht: a terminal UI to manage nihil containers and images.
+"""nht: a terminal UI to manage nihil containers and images, in the spirit of Portainer.
 
-The views read Docker directly; every action runs the matching `nihil` command with the
-TUI suspended, so VPN, /etc/hosts, confirmations and recaps behave exactly like the CLI.
+Views read Docker directly. Actions run the matching `nihil` command, so VPN, /etc/hosts,
+confirmations and recaps behave exactly like the CLI: in the background (output in the
+Activity panel) when the command needs no input, in the real terminal otherwise (shell,
+new container that opens a shell, uninstall).
 """
 
+import os
+import re
 import shlex
+import subprocess
+import sys
 import webbrowser
-from typing import List, Optional
+from datetime import datetime
+from typing import Dict, List, Optional
 
 from rich.markup import escape
 from textual import on, work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, Vertical
-from textual.screen import ModalScreen
+from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.screen import ModalScreen, Screen
 from textual.widgets import (
-    Button, DataTable, Footer, Header, Input, Label, RichLog, Static, TabbedContent, TabPane,
+    Button, Checkbox, ContentSwitcher, DataTable, Footer, Header, Input, Label, ListItem, ListView,
+    RichLog, Select, Static, TabbedContent, TabPane,
 )
 
+from nihil import __version__
 from nihil.cli import controller as cli
 from nihil.features.browser_ui import load_password
 from nihil.features.images import VARIANTS
 
 REFRESH_SECONDS = 3
+STATS_SECONDS = 2
+NIHIL_CMD = [sys.executable, "-c", "from nihil.cli.controller import main; raise SystemExit(main())"]
+ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
 
-def _env(container) -> dict:
+# ----- pure helpers (tested without Docker) ------------------------------------
+
+def _env(container) -> Dict[str, str]:
     env_list = container.attrs.get("Config", {}).get("Env") or []
     return dict(kv.split("=", 1) for kv in env_list if "=" in kv)
 
@@ -44,49 +58,132 @@ def browser_ui_url(container) -> Optional[str]:
     return f"http://127.0.0.1:{env['NIHIL_BROWSER_UI_PORT']}"
 
 
+def status_markup(status: str) -> str:
+    color = "green" if status == "running" else "red" if status == "exited" else "yellow"
+    return f"[{color}]{status}[/]"
+
+
+def _network(container) -> str:
+    mode = (container.attrs.get("HostConfig") or {}).get("NetworkMode") or "host"
+    return "bridge" if mode == "default" else mode
+
+
 def container_row(manager, container) -> List[str]:
-    image = container.attrs.get("Config", {}).get("Image", "?")
-    network = (container.attrs.get("HostConfig") or {}).get("NetworkMode") or "host"
-    color = "green" if container.status == "running" else "red" if container.status == "exited" else "yellow"
     url = browser_ui_url(container)
     return [
         escape(container.name),
-        f"[{color}]{container.status}[/]",
-        escape(manager.short_image_name(image)),
-        "bridge" if network == "default" else network,
+        status_markup(container.status),
+        escape(manager.short_image_name(container.attrs.get("Config", {}).get("Image", "?"))),
+        _network(container),
         vpn_label(container),
         url.rsplit(":", 1)[1] if url else "-",
     ]
 
 
-def container_details(manager, container) -> str:
+INTERNAL_ENV = ("NIHIL_", "DISPLAY", "XAUTHORITY", "XDG_", "WAYLAND_", "_JAVA_", "QT_X11", "PATH", "HOME",
+                "LANG", "TERM", "HOSTNAME", "container")
+
+
+def env_rows(container, include_internal: bool = False) -> List[List[str]]:
+    """KEY / VALUE rows, secret-looking values masked like the CLI recap."""
+    rows = []
+    for key, value in sorted(_env(container).items()):
+        internal = key.startswith(INTERNAL_ENV)
+        if internal and not include_internal:
+            continue
+        shown = "***" if cli.SECRET_ENV_KEY.search(key) else value
+        rows.append([escape(key), escape(shown), "nihil" if internal else "user"])
+    return rows
+
+
+def mount_rows(container) -> List[List[str]]:
+    return [[m.get("Type", "?"), escape(m.get("Source") or m.get("Name") or "-"), escape(m.get("Destination", "?")),
+             "rw" if m.get("RW", True) else "ro"]
+            for m in container.attrs.get("Mounts") or []]
+
+
+def _when(value: Optional[str]) -> str:
+    if not value or value.startswith("0001-"):
+        return "-"
+    try:
+        return datetime.fromisoformat(value[:19]).strftime("%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return value
+
+
+def container_overview(manager, container) -> str:
     attrs = container.attrs
-    host = attrs.get("HostConfig") or {}
-    env = _env(container)
-    workspace = next((m.get("Source") for m in attrs.get("Mounts") or []
-                      if m.get("Destination") == "/workspace"), None)
+    config, host, state = attrs.get("Config") or {}, attrs.get("HostConfig") or {}, attrs.get("State") or {}
+    networks = (attrs.get("NetworkSettings") or {}).get("Networks") or {}
+    ports = (attrs.get("NetworkSettings") or {}).get("Ports") or {}
+    workspace = next((m.get("Source") for m in attrs.get("Mounts") or [] if m.get("Destination") == "/workspace"), None)
     lines = [
-        f"[b]{escape(container.name)}[/]  [dim]{container.short_id}[/]",
-        f"Image       {escape(manager.short_image_name(attrs.get('Config', {}).get('Image', '?')))}",
-        f"Status      {container.status}",
-        f"Network     {host.get('NetworkMode') or 'host'}",
-        f"Privileged  {'[red]yes[/]' if host.get('Privileged') else 'no'}",
-        f"Systemd     {'yes' if attrs.get('Config', {}).get('Cmd') == ['systemd'] else 'no'}",
-        f"Workspace   {escape(workspace) if workspace else '-'}",
-        f"VPN         {vpn_label(container)}",
+        f"[b]{escape(container.name)}[/]   {status_markup(container.status)}   [dim]{container.short_id}[/]",
+        "",
+        "[b cyan]Container[/]",
+        f"  Image        {escape(manager.short_image_name(config.get('Image', '?')))}",
+        f"  Hostname     {escape(config.get('Hostname') or '-')}",
+        f"  Created      {_when(attrs.get('Created'))}",
+        f"  Started      {_when(state.get('StartedAt'))}",
     ]
+    if container.status != "running":
+        lines.append(f"  Stopped      {_when(state.get('FinishedAt'))}  (exit {state.get('ExitCode', '?')})")
+    lines += [
+        f"  Systemd      {'yes' if config.get('Cmd') == ['systemd'] else 'no'}",
+        f"  Privileged   {'[red]yes[/]' if host.get('Privileged') else 'no'}",
+        f"  Capabilities {escape(', '.join(host.get('CapAdd') or [])) or '-'}",
+        f"  Devices      {escape(', '.join(d.get('PathOnHost', '?') for d in host.get('Devices') or [])) or '-'}",
+        f"  Workspace    {escape(workspace) if workspace else '-'}",
+        "",
+        "[b cyan]Network[/]",
+        f"  Mode         {_network(container)}",
+    ]
+    for name, net in networks.items():
+        if net.get("IPAddress"):
+            lines.append(f"  IP ({escape(name)})".ljust(15) + net["IPAddress"])
+    for port, bindings in ports.items():
+        for binding in bindings or []:
+            lines.append(f"  Port         {binding.get('HostIp') or '0.0.0.0'}:{binding.get('HostPort')} → {port}")
+    lines.append(f"  VPN          {vpn_label(container)}")
+    if host.get("Sysctls"):
+        lines.append(f"  Sysctls      {escape(', '.join(f'{k}={v}' for k, v in host['Sysctls'].items()))}")
     url = browser_ui_url(container)
     if url:
         password = load_password(container.name)
-        lines.append(f"Browser UI  {url}" + (f"  (root:{escape(password)})" if password else ""))
-    internal = ("NIHIL_", "DISPLAY", "XAUTHORITY", "XDG_", "WAYLAND_", "_JAVA_", "QT_", "PATH", "HOME",
-                "LANG", "TERM", "HOSTNAME")
-    custom = {k: v for k, v in env.items() if not k.startswith(internal)}
-    for i, (key, value) in enumerate(sorted(custom.items())):
-        shown = "***" if cli.SECRET_ENV_KEY.search(key) else value
-        lines.append(f"{'Env' if i == 0 else '':<12}{escape(key)}={escape(shown)}")
+        lines += ["", "[b cyan]Browser UI[/]", f"  URL          {url}",
+                  f"  Login        root:{escape(password)}" if password else "  Login        root (password in nihil info)"]
     return "\n".join(lines)
 
+
+def compute_stats(raw: dict) -> Dict[str, str]:
+    """CPU %, memory and network from one `docker stats` sample (same maths as the docker CLI)."""
+    cpu, pre = raw.get("cpu_stats") or {}, raw.get("precpu_stats") or {}
+    cpu_delta = (cpu.get("cpu_usage") or {}).get("total_usage", 0) - (pre.get("cpu_usage") or {}).get("total_usage", 0)
+    system_delta = cpu.get("system_cpu_usage", 0) - pre.get("system_cpu_usage", 0)
+    cpus = cpu.get("online_cpus") or len((cpu.get("cpu_usage") or {}).get("percpu_usage") or []) or 1
+    cpu_pct = cpu_delta / system_delta * cpus * 100 if cpu_delta > 0 and system_delta > 0 else 0.0
+    mem = raw.get("memory_stats") or {}
+    cache = (mem.get("stats") or {}).get("inactive_file", (mem.get("stats") or {}).get("cache", 0))
+    used, limit = max(mem.get("usage", 0) - cache, 0), mem.get("limit", 0)
+    rx = sum(n.get("rx_bytes", 0) for n in (raw.get("networks") or {}).values())
+    tx = sum(n.get("tx_bytes", 0) for n in (raw.get("networks") or {}).values())
+    return {
+        "cpu": f"{cpu_pct:.1f} %",
+        "memory": f"{_size(used)} / {_size(limit)}" + (f"  ({used / limit * 100:.1f} %)" if limit else ""),
+        "network": f"↓ {_size(rx)}   ↑ {_size(tx)}",
+        "pids": str((raw.get("pids_stats") or {}).get("current", "-")),
+    }
+
+
+def _size(num: float) -> str:
+    for unit in ("B", "KB", "MB", "GB"):
+        if num < 1024:
+            return f"{num:.1f} {unit}" if unit != "B" else f"{int(num)} B"
+        num /= 1024
+    return f"{num:.1f} TB"
+
+
+# ----- dialogs -----------------------------------------------------------------
 
 class ConfirmScreen(ModalScreen[bool]):
     BINDINGS = [Binding("escape", "dismiss(False)", "Cancel"), Binding("y", "dismiss(True)", "Yes")]
@@ -108,118 +205,224 @@ class ConfirmScreen(ModalScreen[bool]):
 
 
 class NewContainerScreen(ModalScreen[Optional[List[str]]]):
-    """Name + any `nihil start` options, e.g. --image ad --vpn ~/vpn/htb.ovpn --browser-ui."""
+    """A form for `nihil start`; anything not covered goes in Extra options."""
     BINDINGS = [Binding("escape", "dismiss(None)", "Cancel")]
 
     def compose(self) -> ComposeResult:
-        with Vertical(classes="dialog"):
-            yield Label("New container")
+        with VerticalScroll(classes="dialog form"):
+            yield Label("[b]New container[/]")
             yield Input(placeholder="name", id="name")
-            yield Input(placeholder="options, e.g. --image ad --vpn ~/vpn/htb.ovpn --browser-ui", id="options")
+            yield Select([(v, v) for v in VARIANTS], prompt="image (default from config)", id="image")
+            yield Select([(n, n) for n in ("docker", "host", "nat", "disabled")], prompt="network (default from config)", id="network")
+            yield Input(placeholder="VPN profile (.ovpn or WireGuard .conf), optional", id="vpn")
+            yield Select([("tmux", "tmux"), ("zellij", "zellij")], prompt="shell multiplexer (default from config)", id="mux")
+            with Horizontal(classes="checks"):
+                yield Checkbox("Browser UI", id="browser-ui")
+                yield Checkbox("Privileged", id="privileged")
+                yield Checkbox("Open a shell", value=True, id="shell")
+            yield Input(placeholder="extra nihil start options, e.g. --workspace ~/engagements/acme --env TARGET=10.0.0.5", id="extra")
             yield Label("", id="error")
             with Horizontal(classes="buttons"):
-                yield Button("Create (Enter)", id="create", variant="primary")
+                yield Button("Create", id="create", variant="primary")
                 yield Button("Cancel (Esc)", id="cancel")
+
+    def _argv(self) -> List[str]:
+        name = self.query_one("#name", Input).value.strip()
+        if not name or name.startswith("-"):
+            raise ValueError("A container name is required.")
+        argv = ["start", name]
+        for select_id, flag in (("#image", "--image"), ("#network", "--network")):
+            value = self.query_one(select_id, Select).value
+            if isinstance(value, str):
+                argv += [flag, value]
+        vpn = self.query_one("#vpn", Input).value.strip()
+        if vpn:
+            argv += ["--vpn", os.path.expanduser(vpn)]
+        mux = self.query_one("#mux", Select).value
+        if isinstance(mux, str):
+            argv.append(f"--{mux}")
+        for check in ("browser-ui", "privileged"):
+            if self.query_one(f"#{check}", Checkbox).value:
+                argv.append(f"--{check}")
+        if not self.query_one("#shell", Checkbox).value:
+            argv.append("--no-shell")
+        try:
+            argv += shlex.split(self.query_one("#extra", Input).value)
+            cli.create_parser().parse_args(argv)
+        except (ValueError, SystemExit):
+            raise ValueError("Invalid extra options (see nihil start --help).")
+        return argv
 
     @on(Input.Submitted)
     @on(Button.Pressed, "#create")
     def _create(self) -> None:
-        name = self.query_one("#name", Input).value.strip()
         try:
-            options = shlex.split(self.query_one("#options", Input).value)
+            self.dismiss(self._argv())
         except ValueError as exc:
-            self.query_one("#error", Label).update(f"[red]{exc}[/]")
-            return
-        if not name or name.startswith("-"):
-            self.query_one("#error", Label).update("[red]A container name is required.[/]")
-            return
-        try:
-            cli.create_parser().parse_args(["start", name, *options])
-        except SystemExit:
-            self.query_one("#error", Label).update("[red]Invalid options (see nihil start --help).[/]")
-            return
-        self.dismiss(["start", name, *options])
+            self.query_one("#error", Label).update(f"[red]{escape(str(exc))}[/]")
 
     @on(Button.Pressed, "#cancel")
     def _cancel(self) -> None:
         self.dismiss(None)
 
 
-HELP = """[b]Containers[/]
-  Enter  open a shell (starts the container if needed)
+HELP = """[b]Navigation[/]
+  1 2 3  Dashboard / Containers / Images     Tab  move focus
+  Enter  open the container page             Esc  back
+[b]Containers[/] (list or container page)
+  e      open a shell (starts the container if needed)
   s      start / stop            r  restart
   u      upgrade                 U  upgrade, pulling the latest image first
   d      remove (asks first)     w  remove and wipe its nihil workspace
-  b      open the browser UI     l  logs
-  i      details (nihil info)    n  new container
+  b      open the browser UI     n  new container
 [b]Images[/]
   i      install / update the variant      x  uninstall
 [b]Everywhere[/]
-  D  doctor     R  refresh     ?  this help     q  quit
+  D  doctor     a  show/hide activity     R  refresh     ?  help     q  quit
 
-Actions run the matching nihil command in your terminal, then come back here."""
+Actions without questions run in the background (see Activity); the shell, a new container
+with a shell and uninstall run in your terminal and come back here."""
 
 
 class HelpScreen(ModalScreen[None]):
     BINDINGS = [Binding("escape,q,question_mark", "dismiss", "Close")]
 
     def compose(self) -> ComposeResult:
-        with Vertical(classes="dialog"):
+        with VerticalScroll(classes="dialog"):
             yield Static(HELP)
 
 
-class LogsScreen(ModalScreen[None]):
-    BINDINGS = [Binding("escape,q", "dismiss", "Close"), Binding("r", "reload", "Reload")]
+# ----- container page ----------------------------------------------------------
+
+class ContainerScreen(Screen):
+    BINDINGS = [Binding("escape", "app.pop_screen", "Back")]
 
     def __init__(self, container) -> None:
         super().__init__()
         self.container = container
+        self._log_since: Optional[int] = None
+        self._shown = None
 
     def compose(self) -> ComposeResult:
-        with Vertical(classes="logs"):
-            yield Label(f"Logs: {escape(self.container.name)} (last 500 lines)")
-            yield RichLog(highlight=False, markup=False, wrap=True)
+        yield Header()
+        with Horizontal(id="actions"):
+            for key, label in (("e", "Shell"), ("s", "Start/Stop"), ("r", "Restart"), ("u", "Upgrade"),
+                               ("b", "Browser UI"), ("d", "Remove")):
+                yield Button(f"{label} ({key})", id=f"act-{key}", variant="error" if key == "d" else "default")
+        with TabbedContent(id="pages"):
+            with TabPane("Overview", id="overview"):
+                with VerticalScroll():
+                    yield Static(id="overview-text")
+            with TabPane("Environment", id="environment"):
+                yield Checkbox("Show nihil internal variables", id="show-internal")
+                yield DataTable(id="env", cursor_type="row")
+            with TabPane("Mounts", id="mounts"):
+                yield DataTable(id="mounts-table", cursor_type="row")
+            with TabPane("Logs", id="logs"):
+                yield RichLog(id="log", highlight=False, markup=False, wrap=True, max_lines=5000)
+            with TabPane("Stats", id="stats"):
+                yield Static("Stats are shown while the container runs.", id="stats-text")
         yield Footer()
 
     def on_mount(self) -> None:
-        self.action_reload()
+        self.title = f"nht · {self.container.name}"
+        self.query_one("#env", DataTable).add_columns("KEY", "VALUE", "SET BY")
+        self.query_one("#mounts-table", DataTable).add_columns("TYPE", "SOURCE", "DESTINATION", "MODE")
+        self.show(self.container)
+        self.load_logs()
+        self.set_interval(STATS_SECONDS, self.poll)
 
-    def action_reload(self) -> None:
-        log = self.query_one(RichLog)
-        log.clear()
+    def show(self, container) -> None:
+        self.container = container
+        state = (container.attrs, container.status)
+        if state == self._shown:
+            return  # unchanged: keep scroll positions and cursors
+        self._shown = state
+        self.query_one("#overview-text", Static).update(container_overview(self.app.manager, container))
+        self._fill_env()
+        mounts = self.query_one("#mounts-table", DataTable)
+        mounts.clear()
+        for row in mount_rows(container):
+            mounts.add_row(*row)
+
+    @on(Checkbox.Changed, "#show-internal")
+    def _fill_env(self) -> None:
+        table = self.query_one("#env", DataTable)
+        table.clear()
+        for row in env_rows(self.container, self.query_one("#show-internal", Checkbox).value):
+            table.add_row(*row)
+
+    @on(Button.Pressed)
+    def _button(self, event: Button.Pressed) -> None:
+        if event.button.id and event.button.id.startswith("act-"):
+            self.app.run_container_action(self.app.CONTAINER_KEYS[event.button.id[4:]])
+
+    def poll(self) -> None:
+        self.load_logs()
+        if self.container.status == "running" and self.query_one("#pages", TabbedContent).active == "stats":
+            self.load_stats()
+
+    @work(thread=True, exclusive=True, group="logs")
+    def load_logs(self) -> None:
         try:
-            log.write(self.container.logs(tail=500).decode("utf-8", errors="replace") or "(no output)")
+            kwargs = {"since": self._log_since} if self._log_since else {"tail": 500}
+            now = int(datetime.now().timestamp())
+            text = self.container.logs(**kwargs).decode("utf-8", errors="replace")
+            self._log_since = now
         except Exception as exc:
-            log.write(f"Could not read logs: {exc}")
+            text = f"Could not read logs: {exc}\n"
+        if text:
+            self.app.call_from_thread(self.query_one("#log", RichLog).write, ANSI.sub("", text.rstrip("\n")))
 
+    @work(thread=True, exclusive=True, group="stats")
+    def load_stats(self) -> None:
+        try:
+            stats = compute_stats(self.container.stats(stream=False))
+            text = "\n".join(f"[b]{key.upper():<9}[/] {value}" for key, value in stats.items())
+        except Exception as exc:
+            text = f"Could not read stats: {escape(str(exc))}"
+        self.app.call_from_thread(self.query_one("#stats-text", Static).update, text)
+
+
+# ----- main app ----------------------------------------------------------------
 
 class NihilTUI(App):
     TITLE = "nht"
-    SUB_TITLE = "nihil containers and images"
+    SUB_TITLE = f"nihil {__version__}"
     CSS = """
-    #containers-view { height: 1fr; }
-    #containers { height: 1fr; }
-    #details { height: auto; max-height: 50%; border-top: solid $accent; padding: 0 1; }
-    #images { height: 1fr; }
-    .dialog { width: 80; height: auto; border: round $accent; background: $surface; padding: 1 2; }
-    .logs { width: 95%; height: 90%; border: round $accent; background: $surface; }
-    .buttons { height: auto; margin-top: 1; }
-    ConfirmScreen, NewContainerScreen, LogsScreen, HelpScreen { align: center middle; }
+    #body { height: 1fr; }
+    #sidebar { width: 20; border-right: solid $accent; }
+    #main { width: 1fr; }
+    #dashboard { padding: 1 2; }
+    #activity { height: 10; border-top: solid $accent; }
+    #activity.hidden { display: none; }
+    #actions { height: auto; padding: 0 1; }
+    #actions Button { min-width: 12; margin-right: 1; }
+    .dialog { width: 90; height: auto; max-height: 90%; border: round $accent; background: $surface; padding: 1 2; }
+    .form Input, .form Select { margin-bottom: 1; }
+    .checks, .buttons { height: auto; }
+    ConfirmScreen, NewContainerScreen, HelpScreen { align: center middle; }
     """
+    # Keys usable on the container list and on a container page.
+    CONTAINER_KEYS = {"e": "shell", "s": "start_stop", "r": "restart", "u": "upgrade", "U": "upgrade_pull",
+                      "d": "remove", "w": "remove_wipe", "b": "browser"}
     BINDINGS = [
-        Binding("enter", "shell", "Shell"),
+        Binding("1", "view('dashboard')", "Dashboard", show=False),
+        Binding("2", "view('containers')", "Containers", show=False),
+        Binding("3", "view('images')", "Images", show=False),
+        Binding("e", "shell", "Shell"),
         Binding("s", "start_stop", "Start/Stop"),
         Binding("r", "restart", "Restart"),
         Binding("u", "upgrade", "Upgrade"),
         Binding("U", "upgrade_pull", "Upgrade+pull", show=False),
         Binding("d", "remove", "Remove"),
         Binding("w", "remove_wipe", "Remove+wipe", show=False),
-        Binding("b", "browser", "Browser UI"),
-        Binding("l", "logs", "Logs"),
-        Binding("i", "info_or_install", "Info/Install"),
-        Binding("x", "uninstall", "Uninstall", show=False),
+        Binding("b", "browser", "Browser UI", show=False),
         Binding("n", "new", "New"),
-        Binding("D", "doctor", "Doctor"),
+        Binding("i", "install", "Install/Update"),
+        Binding("x", "uninstall", "Uninstall"),
+        Binding("D", "doctor", "Doctor", show=False),
+        Binding("a", "toggle_activity", "Activity"),
         Binding("R", "refresh", "Refresh", show=False),
         Binding("question_mark", "help", "Help"),
         Binding("q", "quit", "Quit"),
@@ -231,62 +434,141 @@ class NihilTUI(App):
             controller = cli.NihilController()
             manager = controller._configured_manager()
             self._image_name = controller._image_display_name
+            self._config = controller.config
         else:
             self._image_name = lambda image: manager.short_image_name(image.tags[0]) if image.tags else image.short_id
+            self._config = None
         self.manager = manager
-        self.containers = {}
-        self.image_rows = {}
+        self.containers: Dict[str, object] = {}
+        self.image_rows: Dict[str, tuple] = {}
 
     def compose(self) -> ComposeResult:
         yield Header()
-        with TabbedContent(id="tabs"):
-            with TabPane("Containers", id="tab-containers"):
-                with Vertical(id="containers-view"):
-                    yield DataTable(id="containers", cursor_type="row")
-                    yield Static("", id="details")
-            with TabPane("Images", id="tab-images"):
+        with Horizontal(id="body"):
+            yield ListView(
+                ListItem(Label(" Dashboard"), id="nav-dashboard"),
+                ListItem(Label(" Containers"), id="nav-containers"),
+                ListItem(Label(" Images"), id="nav-images"),
+                id="sidebar",
+            )
+            with ContentSwitcher(initial="containers", id="main"):
+                with VerticalScroll(id="dashboard"):
+                    yield Static("Loading...", id="dashboard-text")
+                yield DataTable(id="containers", cursor_type="row")
                 yield DataTable(id="images", cursor_type="row")
+        yield RichLog(id="activity", highlight=False, markup=True, wrap=True, max_lines=2000, classes="hidden")
         yield Footer()
 
     def on_mount(self) -> None:
         self.query_one("#containers", DataTable).add_columns("NAME", "STATUS", "IMAGE", "NETWORK", "VPN", "BROWSER UI")
         self.query_one("#images", DataTable).add_columns("IMAGE", "VARIANT", "STATUS", "SIZE", "USED BY")
+        self.query_one("#activity", RichLog).write("[dim]Activity: output of the actions run from nht.[/]")
+        self.query_one("#sidebar", ListView).index = 1
         self.query_one("#containers", DataTable).focus()
         self.action_refresh()
         self.set_interval(REFRESH_SECONDS, self.action_refresh)
 
-    # ----- data -------------------------------------------------------------
+    # ----- navigation ------------------------------------------------------------
+
+    def action_view(self, view: str) -> None:
+        if isinstance(self.screen, ContainerScreen):
+            return
+        self.query_one("#sidebar", ListView).index = ["dashboard", "containers", "images"].index(view)
+        self.query_one("#main", ContentSwitcher).current = view
+        self.query_one(f"#{view}").focus()
+        self.refresh_bindings()
+
+    @on(ListView.Highlighted, "#sidebar")
+    def _nav(self, event: ListView.Highlighted) -> None:
+        if event.item is not None and event.item.id:
+            self.query_one("#main", ContentSwitcher).current = event.item.id.removeprefix("nav-")
+            self.refresh_bindings()
+
+    def _view(self) -> str:
+        return self.query_one("#main", ContentSwitcher).current or "containers"
+
+    @on(DataTable.RowSelected, "#containers")
+    def _open_container(self) -> None:
+        container = self._selected_container()
+        if container is not None:
+            self.push_screen(ContainerScreen(container))
+
+    def check_action(self, action: str, parameters) -> Optional[bool]:
+        # App bindings stay live under a dialog: a "s" typed there must not stop a container.
+        if isinstance(self.screen, ModalScreen) and action in {b.action for b in self.BINDINGS}:
+            return False
+        # Only show (and run) the keys that mean something where the user is.
+        on_page = isinstance(self.screen, ContainerScreen)
+        if action in self.CONTAINER_KEYS.values():
+            return on_page or self._view() == "containers"
+        if action in ("install", "uninstall"):
+            return not on_page and self._view() == "images"
+        return True
+
+    # ----- data ------------------------------------------------------------------
 
     @work(thread=True, exclusive=True, group="refresh")
     def action_refresh(self) -> None:
         containers = sorted(self.manager.list_containers(all=True), key=lambda c: c.name)
         images = self.manager.list_images()
         usage = self.manager.get_image_usage() or {}
-        self.call_from_thread(self._show, containers, images, usage)
+        try:
+            engine = self.manager.client.version()
+        except Exception:
+            engine = None
+        self.call_from_thread(self._show, containers, images, usage, engine)
 
-    def _show(self, containers, images, usage) -> None:
+    def _show(self, containers, images, usage, engine=None) -> None:
         self.containers = {c.name: c for c in containers}
-        rows = [(c.name, container_row(self.manager, c)) for c in containers]
-        self._fill(self.query_one("#containers", DataTable), rows)
-        self._update_details()
+        self._fill(self.query_one("#containers", DataTable), [(c.name, container_row(self.manager, c)) for c in containers])
 
-        self.image_rows = {}
-        rows = []
-        installed_variants = set()
+        self.image_rows, rows, installed = {}, [], set()
         for image in images:
             variant = next((v for v, tag in self.manager.AVAILABLE_IMAGES.items() if tag in (image.tags or [])), None)
-            installed_variants.add(variant)
+            installed.add(variant)
             ref = image.tags[0] if image.tags else image.id
             self.image_rows[ref] = (ref, variant)
-            used = usage.get(image.id, [])
             rows.append((ref, [escape(self._image_name(image)), variant or "-", "[green]installed[/]",
-                               f"{image.attrs.get('Size', 0) / 1024 ** 3:.2f} GB", escape(", ".join(used)) or "-"]))
+                               _size(image.attrs.get("Size", 0)), escape(", ".join(usage.get(image.id, []))) or "-"]))
         for variant in VARIANTS:
-            if variant not in installed_variants:
+            if variant not in installed:
                 self.image_rows[variant] = (None, variant)
-                rows.append((variant, [self.manager.short_image_name(self.manager.AVAILABLE_IMAGES[variant]),
+                rows.append((variant, [escape(self.manager.short_image_name(self.manager.AVAILABLE_IMAGES[variant])),
                                        variant, "[dim]not installed[/]", "-", "-"]))
         self._fill(self.query_one("#images", DataTable), rows)
+        self.query_one("#dashboard-text", Static).update(self._dashboard(containers, images, engine))
+
+        if isinstance(self.screen, ContainerScreen):
+            current = self.containers.get(self.screen.container.name)
+            if current is None:
+                self.pop_screen()
+                self.notify("The container no longer exists.")
+            else:
+                self.screen.show(current)
+
+    def _dashboard(self, containers, images, engine) -> str:
+        running = [c for c in containers if c.status == "running"]
+        vpn = [c.name for c in containers if vpn_label(c) != "-"]
+        browser = [c.name for c in containers if browser_ui_url(c)]
+        lines = [
+            f"[b]nihil {__version__}[/]",
+            "",
+            "[b cyan]Containers[/]",
+            f"  Running      [green]{len(running)}[/]",
+            f"  Stopped      [red]{len(containers) - len(running)}[/]",
+            f"  With VPN     {escape(', '.join(vpn)) or '-'}",
+            f"  Browser UI   {escape(', '.join(browser)) or '-'}",
+            "",
+            "[b cyan]Images[/]",
+            f"  Installed    {len(images)}  ({_size(sum(i.attrs.get('Size', 0) for i in images))})",
+        ]
+        if self._config is not None:
+            lines.append(f"  Source       {self._config.image_source_active} · channel {self._config.image_channel}")
+        if engine:
+            lines += ["", "[b cyan]Docker[/]",
+                      f"  Engine       {engine.get('Version', '?')}  ({engine.get('Os', '?')}/{engine.get('Arch', '?')})"]
+        lines += ["", "[dim]2: containers · 3: images · D: doctor · ?: help[/]"]
+        return "\n".join(lines)
 
     @staticmethod
     def _fill(table: DataTable, rows) -> None:
@@ -307,33 +589,21 @@ class NihilTUI(App):
             return None
         return table.coordinate_to_cell_key(table.cursor_coordinate).row_key.value
 
-    def _container(self):
+    def _selected_container(self):
         return self.containers.get(self._selected("#containers"))
 
-    def _on_images_tab(self) -> bool:
-        return self.query_one("#tabs", TabbedContent).active == "tab-images"
+    def _target_container(self):
+        """The container shown on the container page, else the one selected in the list."""
+        if isinstance(self.screen, ContainerScreen):
+            return self.screen.container
+        if self._view() != "containers":
+            return None
+        return self._selected_container()
 
-    def check_action(self, action: str, parameters) -> Optional[bool]:
-        # App bindings stay live under a dialog: a "s" typed there must not stop the container below.
-        if isinstance(self.screen, ModalScreen) and action in {b.action for b in self.BINDINGS}:
-            return False
-        return True
-
-    @on(DataTable.RowSelected, "#containers")
-    def _row_selected(self) -> None:
-        self.action_shell()
-
-    @on(DataTable.RowHighlighted, "#containers")
-    def _update_details(self) -> None:
-        container = self._container()
-        self.query_one("#details", Static).update(
-            container_details(self.manager, container) if container else "No nihil container yet: press n to create one."
-        )
-
-    # ----- running nihil commands ---------------------------------------------
+    # ----- running nihil commands ----------------------------------------------------
 
     def run_cli(self, argv: List[str], pause: bool = True) -> None:
-        """Run `nihil <argv>` in the real terminal, then come back to the TUI."""
+        """Run `nihil <argv>` in the real terminal (commands that ask questions), then come back."""
         with self.suspend():
             print(f"$ nihil {shlex.join(argv)}")
             cli.main(argv)
@@ -344,45 +614,77 @@ class NihilTUI(App):
                     pass
         self.action_refresh()
 
+    @work(thread=True, group="tasks")
+    def run_background(self, argv: List[str]) -> None:
+        """Run `nihil <argv>` without a terminal; its output goes to the Activity panel."""
+        log = self.query_one("#activity", RichLog)
+        label = f"nihil {shlex.join(argv)}"
+        self.call_from_thread(self._activity_visible, True)
+        self.call_from_thread(log.write, f"[b cyan]$ {escape(label)}[/]")
+        env = {**os.environ, "NO_COLOR": "1", "TERM": "dumb", "COLUMNS": "120"}
+        try:
+            proc = subprocess.Popen(NIHIL_CMD + argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                    stderr=subprocess.STDOUT, text=True, errors="replace", env=env)
+            for line in proc.stdout:
+                self.call_from_thread(log.write, escape(ANSI.sub("", line.rstrip("\n"))))
+            code = proc.wait()
+        except OSError as exc:
+            self.call_from_thread(log.write, f"[red]{escape(str(exc))}[/]")
+            code = 1
+        if code == 0:
+            self.call_from_thread(self.notify, f"✓ {label}")
+        else:
+            self.call_from_thread(self.notify, f"✗ {label} (exit {code}), see Activity", severity="error")
+        self.call_from_thread(self.action_refresh)
+
+    def run_container_action(self, action: str) -> None:
+        getattr(self, f"action_{action}")()
+
     def _with_container(self, build) -> None:
-        if self._on_images_tab():
-            return
-        container = self._container()
+        container = self._target_container()
         if container is None:
-            self.notify("No container selected.", severity="warning")
+            if self._view() == "containers":
+                self.notify("No container selected.", severity="warning")
             return
         build(container)
 
-    # ----- container actions --------------------------------------------------
+    def _activity_visible(self, visible: bool) -> None:
+        self.query_one("#activity", RichLog).set_class(not visible, "hidden")
+
+    # ----- container actions --------------------------------------------------------
 
     def action_shell(self) -> None:
         self._with_container(lambda c: self.run_cli(
             ["exec", c.name] if c.status == "running" else ["start", c.name], pause=False))
 
     def action_start_stop(self) -> None:
-        self._with_container(lambda c: self.run_cli(
+        self._with_container(lambda c: self.run_background(
             ["stop", c.name] if c.status == "running" else ["start", c.name, "--no-shell"]))
 
     def action_restart(self) -> None:
-        self._with_container(lambda c: self.run_cli(["restart", c.name, "--no-shell"]))
+        self._with_container(lambda c: self.run_background(["restart", c.name, "--no-shell"]))
 
     def action_upgrade(self) -> None:
-        self._with_container(lambda c: self.run_cli(["upgrade", c.name]))
+        self._with_container(lambda c: self.run_background(["upgrade", c.name]))
 
     def action_upgrade_pull(self) -> None:
-        self._with_container(lambda c: self.run_cli(["upgrade", c.name, "--pull"]))
+        self._with_container(lambda c: self.run_background(["upgrade", c.name, "--pull"]))
+
+    def _confirm_then(self, question: str, argv: List[str]) -> None:
+        def done(confirmed: Optional[bool]) -> None:
+            if confirmed:
+                self.run_background(argv)
+        self.push_screen(ConfirmScreen(question), done)
 
     def action_remove(self) -> None:
-        def ask(container):
-            def done(confirmed: Optional[bool]) -> None:
-                if confirmed:
-                    self.run_cli(["remove", container.name, "--force"])
-            self.push_screen(ConfirmScreen(f"Remove container '{container.name}'? Its workspace is kept."), done)
-        self._with_container(ask)
+        self._with_container(lambda c: self._confirm_then(
+            f"Remove container '{c.name}'? Its workspace is kept.", ["remove", c.name, "--force"]))
 
     def action_remove_wipe(self) -> None:
-        # `nihil remove --wipe` asks its own confirmation and only wipes ~/.nihil/workspaces/<name>.
-        self._with_container(lambda c: self.run_cli(["remove", c.name, "--wipe"]))
+        # nihil only wipes ~/.nihil/workspaces/<name>, never a folder mounted with --workspace.
+        self._with_container(lambda c: self._confirm_then(
+            f"Remove '{c.name}' AND permanently delete ~/.nihil/workspaces/{c.name}?",
+            ["remove", c.name, "--wipe", "--force"]))
 
     def action_browser(self) -> None:
         def open_ui(container):
@@ -392,45 +694,47 @@ class NihilTUI(App):
                 return
             webbrowser.open(url)
             password = load_password(container.name)
-            self.notify(f"{url}" + (f"  root:{password}" if password else ""), timeout=10)
+            self.notify(url + (f"  root:{password}" if password else ""), timeout=10)
         self._with_container(open_ui)
-
-    def action_logs(self) -> None:
-        self._with_container(lambda c: self.push_screen(LogsScreen(c)))
 
     def action_new(self) -> None:
         def done(argv: Optional[List[str]]) -> None:
-            if argv:
-                self.run_cli(argv, pause="--no-shell" in argv)
+            if not argv:
+                return
+            if "--no-shell" in argv:
+                self.run_background(argv)
+            else:
+                self.run_cli(argv, pause=False)
         self.push_screen(NewContainerScreen(), done)
+
+    def action_doctor(self) -> None:
+        self.run_background(["doctor"])
+
+    def action_toggle_activity(self) -> None:
+        self._activity_visible(self.query_one("#activity", RichLog).has_class("hidden"))
 
     def action_help(self) -> None:
         self.push_screen(HelpScreen())
 
-    def action_doctor(self) -> None:
-        self.run_cli(["doctor"])
+    # ----- image actions --------------------------------------------------------------
 
-    # ----- image actions ------------------------------------------------------
-
-    def action_info_or_install(self) -> None:
-        if not self._on_images_tab():
-            self._with_container(lambda c: self.run_cli(["info", "--containers", c.name]))
+    def action_install(self) -> None:
+        if self._view() != "images" or isinstance(self.screen, ContainerScreen):
             return
-        key = self._selected("#images")
-        _ref, variant = self.image_rows.get(key, (None, None))
+        _ref, variant = self.image_rows.get(self._selected("#images"), (None, None))
         if variant is None:
             self.notify("Only nihil variants can be installed or updated from here.", severity="warning")
             return
-        self.run_cli(["install", variant])
+        self.run_background(["install", variant])
 
     def action_uninstall(self) -> None:
-        if not self._on_images_tab():
+        if self._view() != "images" or isinstance(self.screen, ContainerScreen):
             return
         ref, _variant = self.image_rows.get(self._selected("#images"), (None, None))
         if ref is None:
             self.notify("This image is not installed.", severity="warning")
             return
-        self.run_cli(["uninstall", ref])
+        self.run_cli(["uninstall", ref])  # asks whether to remove the containers using it
 
 
 def main() -> int:
