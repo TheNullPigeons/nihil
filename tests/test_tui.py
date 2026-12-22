@@ -199,3 +199,20 @@ def test_run_cli_suspends_runs_nihil_and_refreshes(monkeypatch):
     assert ran == [["doctor"]]
     app.suspend.assert_called_once()
     app.action_refresh.assert_called_once()
+
+
+@aio
+async def test_help_lists_every_binding_and_closes():
+    app = await _started([_container("box")])
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await pilot.press("question_mark")
+        await pilot.pause()
+        assert isinstance(app.screen, tui.HelpScreen)
+        for binding in app.BINDINGS:
+            key = {"enter": "Enter", "question_mark": "?"}.get(binding.key, binding.key)
+            assert f"  {key} " in tui.HELP or f" {key}  " in tui.HELP, binding.key
+        await pilot.press("escape")
+        await pilot.pause()
+        assert not isinstance(app.screen, tui.HelpScreen)
+    app.run_cli.assert_not_called()

@@ -145,6 +145,29 @@ class NewContainerScreen(ModalScreen[Optional[List[str]]]):
         self.dismiss(None)
 
 
+HELP = """[b]Containers[/]
+  Enter  open a shell (starts the container if needed)
+  s      start / stop            r  restart
+  u      upgrade                 U  upgrade, pulling the latest image first
+  d      remove (asks first)     w  remove and wipe its nihil workspace
+  b      open the browser UI     l  logs
+  i      details (nihil info)    n  new container
+[b]Images[/]
+  i      install / update the variant      x  uninstall
+[b]Everywhere[/]
+  D  doctor     R  refresh     ?  this help     q  quit
+
+Actions run the matching nihil command in your terminal, then come back here."""
+
+
+class HelpScreen(ModalScreen[None]):
+    BINDINGS = [Binding("escape,q,question_mark", "dismiss", "Close")]
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes="dialog"):
+            yield Static(HELP)
+
+
 class LogsScreen(ModalScreen[None]):
     BINDINGS = [Binding("escape,q", "dismiss", "Close"), Binding("r", "reload", "Reload")]
 
@@ -181,7 +204,7 @@ class NihilTUI(App):
     .dialog { width: 80; height: auto; border: round $accent; background: $surface; padding: 1 2; }
     .logs { width: 95%; height: 90%; border: round $accent; background: $surface; }
     .buttons { height: auto; margin-top: 1; }
-    ConfirmScreen, NewContainerScreen, LogsScreen { align: center middle; }
+    ConfirmScreen, NewContainerScreen, LogsScreen, HelpScreen { align: center middle; }
     """
     BINDINGS = [
         Binding("enter", "shell", "Shell"),
@@ -198,6 +221,7 @@ class NihilTUI(App):
         Binding("n", "new", "New"),
         Binding("D", "doctor", "Doctor"),
         Binding("R", "refresh", "Refresh", show=False),
+        Binding("question_mark", "help", "Help"),
         Binding("q", "quit", "Quit"),
     ]
 
@@ -379,6 +403,9 @@ class NihilTUI(App):
             if argv:
                 self.run_cli(argv, pause="--no-shell" in argv)
         self.push_screen(NewContainerScreen(), done)
+
+    def action_help(self) -> None:
+        self.push_screen(HelpScreen())
 
     def action_doctor(self) -> None:
         self.run_cli(["doctor"])
