@@ -996,7 +996,7 @@ class NihilController:
                     if resolution and env.get("NIHIL_BROWSER_UI") == "1":
                         snapshot = self.manager.snapshot_container_config(container)
                         snapshot["environment"]["NIHIL_BROWSER_UI_RESOLUTION"] = resolution
-                        preserve = ["/root/.bash_history", "/root/.zsh_history", "/root/.nihil-history", "/root/.nxc", "/root/.netexec", "/root/.cme", "/root/.hashcat/hashcat.potfile", "/root/.john/john.pot"]
+                        preserve = ["/root/.bash_history", "/root/.zsh_history", "/root/.nihil-history", "/root/.nihil-db", "/root/.nxc", "/root/.netexec", "/root/.cme", "/root/.hashcat/hashcat.potfile", "/root/.john/john.pot"]
                         saved_files = self.manager.extract_container_data(container, preserve)
                         was_running = container.status == "running"
                         if was_running:
@@ -1456,6 +1456,7 @@ class NihilController:
                 "/root/.python_history",
                 "/root/.nihil-history",
                 # Tool databases and state
+                "/root/.nihil-db",
                 "/root/.idapro",
                 "/root/.nxc",
                 "/root/.netexec",
