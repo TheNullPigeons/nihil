@@ -12,6 +12,8 @@ import shlex
 import subprocess
 import sys
 import webbrowser
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -35,6 +37,8 @@ from nihil.manager.manager import is_wireguard_config
 
 REFRESH_SECONDS = 3
 STATS_SECONDS = 2
+LIST_STATS_SECONDS = 5
+HISTORY = 90  # stats samples kept for the graphs (3 min at STATS_SECONDS)
 NIHIL_CMD = [sys.executable, "-c", "from nihil.cli.controller import main; raise SystemExit(main())"]
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
@@ -157,7 +161,7 @@ def container_overview(manager, container) -> str:
     return "\n".join(lines)
 
 
-def compute_stats(raw: dict) -> Dict[str, str]:
+def stats_numbers(raw: dict) -> Dict[str, float]:
     """CPU %, memory and network from one `docker stats` sample (same maths as the docker CLI)."""
     cpu, pre = raw.get("cpu_stats") or {}, raw.get("precpu_stats") or {}
     cpu_delta = (cpu.get("cpu_usage") or {}).get("total_usage", 0) - (pre.get("cpu_usage") or {}).get("total_usage", 0)
@@ -169,11 +173,26 @@ def compute_stats(raw: dict) -> Dict[str, str]:
     used, limit = max(mem.get("usage", 0) - cache, 0), mem.get("limit", 0)
     rx = sum(n.get("rx_bytes", 0) for n in (raw.get("networks") or {}).values())
     tx = sum(n.get("tx_bytes", 0) for n in (raw.get("networks") or {}).values())
+    return {"cpu": cpu_pct, "used": used, "limit": limit, "mem_pct": used / limit * 100 if limit else 0.0,
+            "rx": rx, "tx": tx, "pids": (raw.get("pids_stats") or {}).get("current", "-")}
+
+
+BARS = "▁▂▃▄▅▆▇█"  # 0 still draws a baseline, so an idle graph stays visible
+
+
+def bar_graph(values, top: float = 100.0) -> str:
+    """One character per sample, on a fixed 0..top scale (top grows if a value exceeds it)."""
+    top = max([top, *values])
+    return "".join(BARS[round(v / top * (len(BARS) - 1))] for v in values)
+
+
+def compute_stats(raw: dict) -> Dict[str, str]:
+    n = stats_numbers(raw)
     return {
-        "cpu": f"{cpu_pct:.1f} %",
-        "memory": f"{_size(used)} / {_size(limit)}" + (f"  ({used / limit * 100:.1f} %)" if limit else ""),
-        "network": f"↓ {_size(rx)}   ↑ {_size(tx)}",
-        "pids": str((raw.get("pids_stats") or {}).get("current", "-")),
+        "cpu": f"{n['cpu']:.1f} %",
+        "memory": f"{_size(n['used'])} / {_size(n['limit'])}" + (f"  ({n['mem_pct']:.1f} %)" if n["limit"] else ""),
+        "network": f"↓ {_size(n['rx'])}   ↑ {_size(n['tx'])}",
+        "pids": str(n["pids"]),
     }
 
 
@@ -329,7 +348,10 @@ HELP = """[b]Navigation[/]
 [b]Images[/]
   i      install / update the variant      x  uninstall
 [b]Everywhere[/]
-  D  doctor     a  show/hide activity     R  refresh     ?  help     q  quit
+  D  doctor     a  show/hide activity     R  refresh (and check image updates)     ?  help     q  quit
+
+The UPDATE columns: "upgrade (u)" the local image is newer than the container's, "new image (U)" or
+"available (i)" the registry has a newer image (checked at start and on R, if updates.auto_check is on).
 
 Actions without questions run in the background (see Activity); the shell, a new container
 with a shell and uninstall run in your terminal and come back here."""
@@ -353,6 +375,7 @@ class ContainerScreen(Screen):
         self.container = container
         self._log_since: Optional[int] = None
         self._shown = None
+        self.history = {"cpu": deque(maxlen=HISTORY), "mem_pct": deque(maxlen=HISTORY)}
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -373,6 +396,7 @@ class ContainerScreen(Screen):
                 yield RichLog(id="log", highlight=False, markup=False, wrap=True, max_lines=5000)
             with TabPane("Stats", id="stats"):
                 yield Static("Stats are shown while the container runs.", id="stats-text")
+                yield Static("", id="graphs")
             with TabPane("VPN", id="vpn"):
                 with Horizontal(classes="buttons"):
                     yield Button("Connect configured VPN", id="vpn-managed")
@@ -485,11 +509,22 @@ class ContainerScreen(Screen):
     @work(thread=True, exclusive=True, group="stats")
     def load_stats(self) -> None:
         try:
-            stats = compute_stats(self.container.stats(stream=False))
-            text = "\n".join(f"[b]{key.upper():<9}[/] {value}" for key, value in stats.items())
+            raw = self.container.stats(stream=False)
+            numbers = stats_numbers(raw)
+            for key, values in self.history.items():
+                values.append(numbers[key])
+            text = "\n".join(f"[b]{key.upper():<9}[/] {value}" for key, value in compute_stats(raw).items())
+            text += f"\n[dim]graphs: last {len(self.history['cpu']) * STATS_SECONDS} s, peak CPU {max(self.history['cpu']):.1f} %[/]"
         except Exception as exc:
             text = f"Could not read stats: {escape(str(exc))}"
-        self.app.call_from_thread(self.query_one("#stats-text", Static).update, text)
+        self.app.call_from_thread(self._show_stats, text)
+
+    def _show_stats(self, text: str) -> None:
+        self.query_one("#stats-text", Static).update(text)
+        cpu, mem = self.history["cpu"], self.history["mem_pct"]
+        self.query_one("#graphs", Static).update(
+            f"[b]CPU %[/]    [dim](0-{max([100.0, *cpu]):.0f})[/]\n[cyan]{bar_graph(cpu)}[/]\n\n"
+            f"[b]Memory %[/] [dim](0-100)[/]\n[magenta]{bar_graph(mem)}[/]")
 
 
 # ----- main app ----------------------------------------------------------------
@@ -508,6 +543,7 @@ class NihilTUI(App):
     #activity.hidden { display: none; }
     #actions { height: auto; padding: 0 1; }
     #actions Button { min-width: 12; margin-right: 1; }
+    #graphs { margin-top: 1; }
     .dialog { width: 90; height: auto; max-height: 90%; border: round $accent; background: $surface; padding: 1 2; }
     .form Input, .form Select { margin-bottom: 1; }
     .checks, .buttons { height: auto; }
@@ -536,7 +572,7 @@ class NihilTUI(App):
         Binding("x", "uninstall", "Uninstall"),
         Binding("D", "doctor", "Doctor", show=False),
         Binding("a", "toggle_activity", "Activity"),
-        Binding("R", "refresh", "Refresh", show=False),
+        Binding("R", "refresh_all", "Refresh", show=False),
         Binding("question_mark", "help", "Help"),
         Binding("q", "quit", "Quit"),
     ]
@@ -555,7 +591,9 @@ class NihilTUI(App):
         self.containers: Dict[str, object] = {}
         self.image_rows: Dict[str, tuple] = {}
         self.marked: set = set()
-        self._data = ([], [], {}, None)
+        self._data = ([], [], {}, None, {})
+        self.updates: Dict[str, Optional[bool]] = {}  # image tag -> update on the registry
+        self.usage_stats: Dict[str, Dict[str, float]] = {}  # container name -> last stats sample
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -578,13 +616,16 @@ class NihilTUI(App):
         yield Footer()
 
     def on_mount(self) -> None:
-        self.query_one("#containers", DataTable).add_columns("NAME", "STATUS", "IMAGE", "NETWORK", "VPN", "BROWSER UI")
-        self.query_one("#images", DataTable).add_columns("IMAGE", "VARIANT", "STATUS", "SIZE", "USED BY")
+        self.query_one("#containers", DataTable).add_columns(
+            "NAME", "STATUS", "IMAGE", "NETWORK", "VPN", "BROWSER UI", "CPU", "MEMORY", "UPDATE")
+        self.query_one("#images", DataTable).add_columns("IMAGE", "VARIANT", "STATUS", "SIZE", "USED BY", "UPDATE")
         self.query_one("#activity", RichLog).write("[dim]Activity: output of the actions run from nht.[/]")
         self.query_one("#sidebar", ListView).index = 1
         self.query_one("#containers", DataTable).focus()
         self.action_refresh()
+        self.check_updates()
         self.set_interval(REFRESH_SECONDS, self.action_refresh)
+        self.set_interval(LIST_STATS_SECONDS, self.poll_usage)
 
     # ----- navigation ------------------------------------------------------------
 
@@ -638,10 +679,11 @@ class NihilTUI(App):
             engine = self.manager.client.version()
         except Exception:
             engine = None
-        self.call_from_thread(self._show, containers, images, usage, engine)
+        current = {c.name: self.manager.is_container_image_current(c) for c in containers}
+        self.call_from_thread(self._show, containers, images, usage, engine, current)
 
-    def _show(self, containers, images, usage, engine=None) -> None:
-        self._data = (containers, images, usage, engine)
+    def _show(self, containers, images, usage, engine=None, current=None) -> None:
+        self._data = (containers, images, usage, engine, current or {})
         self.containers = {c.name: c for c in containers}
         self.marked &= set(self.containers)
         self._render()
@@ -657,11 +699,14 @@ class NihilTUI(App):
 
     def _render(self) -> None:
         """Fill the tables from the last Docker read, applying the filter and the marks."""
-        containers, images, usage, _engine = self._data
+        containers, images, usage, _engine, current = self._data
         needle = self.query_one("#filter", Input).value.strip().lower()
         rows = []
         for container in containers:
             row = container_row(self.manager, container)
+            stats = self.usage_stats.get(container.name) if container.status == "running" else None
+            row += [f"{stats['cpu']:.1f} %" if stats else "-", _size(stats["used"]) if stats else "-",
+                    self._update_cell(container, current.get(container.name))]
             if needle and needle not in f"{container.name} {row[2]}".lower():
                 continue
             if container.name in self.marked:
@@ -675,17 +720,54 @@ class NihilTUI(App):
             installed.add(variant)
             ref = image.tags[0] if image.tags else image.id
             self.image_rows[ref] = (ref, variant)
+            update = self.updates.get(ref, "unchecked") if variant else "untracked"
             rows.append((ref, [escape(self._image_name(image)), variant or "-", "[green]installed[/]",
-                               _size(image.attrs.get("Size", 0)), escape(", ".join(usage.get(image.id, []))) or "-"]))
+                               _size(image.attrs.get("Size", 0)), escape(", ".join(usage.get(image.id, []))) or "-",
+                               {True: "[yellow]available (i)[/]", False: "[green]up to date[/]", None: "[dim]?[/]",
+                                "untracked": "-"}.get(update, "[dim]...[/]")]))
         for variant in VARIANTS:
             if variant not in installed:
                 self.image_rows[variant] = (None, variant)
                 rows.append((variant, [escape(self.manager.short_image_name(self.manager.AVAILABLE_IMAGES[variant])),
-                                       variant, "[dim]not installed[/]", "-", "-"]))
+                                       variant, "[dim]not installed[/]", "-", "-", "-"]))
         if needle:
             rows = [(key, row) for key, row in rows if needle in f"{row[0]} {row[1]}".lower()]
         self._fill(self.query_one("#images", DataTable), rows)
         self._update_title()
+
+    def _update_cell(self, container, image_current: Optional[bool]) -> str:
+        if image_current is False:
+            return "[yellow]upgrade (u)[/]"  # the local image is newer than the container's
+        if self.updates.get(container.attrs.get("Config", {}).get("Image")):
+            return "[yellow]new image (U)[/]"  # the registry has a newer image
+        return "-"
+
+    @work(thread=True, exclusive=True, group="updates")
+    def check_updates(self) -> None:
+        """Ask the registry whether installed nihil images have an update (network: on start and R only)."""
+        if self._config is not None and not self._config.auto_check_updates:
+            return
+        tags = [tag for image in self.manager.list_images() for tag in image.tags or []
+                if tag in self.manager.AVAILABLE_IMAGES.values()]
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = dict(zip(tags, pool.map(self.manager.check_image_update, tags)))
+        self.updates.update(results)
+        self.call_from_thread(self._render)
+
+    @work(thread=True, exclusive=True, group="usage")
+    def poll_usage(self) -> None:
+        """CPU and memory of running containers for the list (skipped while the list is not visible)."""
+        if isinstance(self.screen, ContainerScreen) or self._view() != "containers":
+            return
+        running = [c for c in self._data[0] if c.status == "running"]
+        def sample(container):
+            try:
+                return container.name, stats_numbers(container.stats(stream=False))
+            except Exception:
+                return container.name, None
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            self.usage_stats = {name: numbers for name, numbers in pool.map(sample, running) if numbers}
+        self.call_from_thread(self._render)
 
     def _update_title(self) -> None:
         marks = f" · {len(self.marked)} marked" if self.marked else ""
@@ -924,6 +1006,10 @@ class NihilTUI(App):
 
     def action_doctor(self) -> None:
         self.run_background(["doctor"])
+
+    def action_refresh_all(self) -> None:
+        self.action_refresh()
+        self.check_updates()
 
     def action_toggle_activity(self) -> None:
         self._activity_visible(self.query_one("#activity", RichLog).has_class("hidden"))

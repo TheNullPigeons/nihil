@@ -50,6 +50,8 @@ def _manager(containers):
     manager.list_images.return_value = [full]
     manager.get_image_usage.return_value = {"sha256:full": [c.name for c in containers]}
     manager.client.version.return_value = {"Version": "29.1", "Os": "linux", "Arch": "amd64"}
+    manager.check_image_update.return_value = False
+    manager.is_container_image_current.return_value = True
     return manager
 
 
@@ -499,3 +501,68 @@ async def test_marked_containers_are_handled_together():
         await pilot.press("r")  # without marks: only the row under the cursor (moved to c by Space)
         await pilot.pause()
         app.run_background.assert_called_with(["restart", "c", "--no-shell"])
+
+
+def _stats(cpu_total, mem_used):
+    return {"cpu_stats": {"cpu_usage": {"total_usage": cpu_total}, "system_cpu_usage": 20_000, "online_cpus": 1},
+            "precpu_stats": {"cpu_usage": {"total_usage": 0}, "system_cpu_usage": 10_000},
+            "memory_stats": {"usage": mem_used, "limit": 1024 ** 3}}
+
+
+@aio
+async def test_list_shows_usage_and_update_state():
+    old, fresh, stopped = _container("old"), _container("fresh"), _container("stopped", "exited")
+    old.stats.return_value = _stats(2_500, 300 * 1024 ** 2)
+    fresh.stats.return_value = _stats(500, 50 * 1024 ** 2)
+    app = _app([fresh, old, stopped])
+    app.manager.is_container_image_current.side_effect = lambda c: c.name != "old"
+    app.manager.check_image_update.return_value = True
+    async with app.run_test(size=(160, 30)) as pilot:
+        await _settle(pilot)
+        app.poll_usage()
+        await _settle(pilot)
+        table = app.query_one("#containers")
+        rows = {table.get_row_at(i)[0]: table.get_row_at(i)[6:] for i in range(table.row_count)}
+        images = app.query_one("#images")
+        image_update = images.get_row_at(0)[5]
+    assert rows["old"] == ["25.0 %", "300.0 MB", "[yellow]upgrade (u)[/]"]
+    assert rows["fresh"] == ["5.0 %", "50.0 MB", "[yellow]new image (U)[/]"]
+    assert rows["stopped"][:2] == ["-", "-"]
+    assert image_update == "[yellow]available (i)[/]"
+    stopped.stats.assert_not_called()
+
+
+@aio
+async def test_update_check_respects_auto_check_off():
+    app = _app([_container("box")])
+    app._config = SimpleNamespace(auto_check_updates=False, image_source_active="upstream", image_channel="dev")
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await pilot.press("R")
+        await _settle(pilot)
+    app.manager.check_image_update.assert_not_called()
+
+
+@aio
+async def test_stats_tab_draws_cpu_and_memory_graphs():
+    box = _container("box")
+    box.stats.side_effect = [_stats(1_000, 100 * 1024 ** 2), _stats(4_000, 200 * 1024 ** 2)]
+    app = _app([box])
+    async with app.run_test(size=(120, 40)) as pilot:
+        await _settle(pilot)
+        await pilot.press("enter")
+        await _settle(pilot)
+        page = app.screen
+        page.query_one("#pages").active = "stats"
+        await _settle(pilot)
+        page.load_stats()
+        await _settle(pilot)
+        assert list(page.history["cpu"]) == [10.0, 40.0]
+        assert "peak CPU 40.0 %" in str(page.query_one("#stats-text").render())
+        assert "▂▄" in str(page.query_one("#graphs").render())  # absolute 0-100 scale
+
+
+def test_bar_graph_uses_an_absolute_scale():
+    assert tui.bar_graph([0.04, 0.04, 0.04]) == "▁▁▁"  # flat and low stays low (no auto-zoom)
+    assert tui.bar_graph([0, 50, 100]) == "▁▅█"
+    assert tui.bar_graph([100, 200]) == "▅█"  # several cores: the scale grows to the peak
