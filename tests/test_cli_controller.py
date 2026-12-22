@@ -845,3 +845,108 @@ def test_container_selector_fuzzy_search_matches_like_nihil_history():
     assert not _fuzzy_match("tnp", "pentest")  # ordre inversé
     assert not _fuzzy_match("pentout", "pentest", "Outdated")  # un mot ne s'étale pas sur deux colonnes
     assert _fuzzy_match("", "anything")
+
+
+class TestResourcesUpdate:
+    """`nihil resources update` rafraîchit les outils sans bloquer les pulls suivants."""
+
+    UPDATE_STUB = (
+        "import pathlib, sys\n"
+        "if sys.argv[-1] == 'url':\n"
+        "    root = pathlib.Path(__file__).resolve().parents[1]\n"
+        "    (root / 'tool.bin').write_text('latest-from-tool-author')\n"
+        "    print('fetch   tool: wrote tool.bin')\n"
+    )
+    CATALOG = '[[resource]]\nid = "tool"\nkind = "url"\ntarget = "tool.bin"\nurl = "x"\n'
+
+    @staticmethod
+    def _git(cwd, *args):
+        import subprocess
+        identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"]
+        return subprocess.run(
+            ["git", *identity, *args], cwd=cwd, check=True, capture_output=True, text=True
+        ).stdout.strip()
+
+    def _setup(self, tmp_path):
+        """Un dépôt amont, son clone, et un controller pointé sur le clone."""
+        import shutil
+        from contextlib import nullcontext
+        from nihil.cli.controller import NihilController
+
+        if not shutil.which("git"):
+            pytest.skip("git is required")
+
+        upstream, clone = tmp_path / "upstream", tmp_path / "clone"
+        (upstream / "catalog").mkdir(parents=True)
+        (upstream / "scripts").mkdir()
+        (upstream / "catalog" / "resources.toml").write_text(self.CATALOG)
+        (upstream / "scripts" / "update.py").write_text(self.UPDATE_STUB)
+        (upstream / "tool.bin").write_text("v1")
+        (upstream / "notes.txt").write_text("upstream")
+        self._git(upstream, "init", "--quiet")
+        self._git(upstream, "add", "-A")
+        self._git(upstream, "commit", "--quiet", "-m", "v1")
+        self._git(tmp_path, "clone", "--quiet", str(upstream), str(clone))
+
+        controller = object.__new__(NihilController)
+        controller.formatter = MagicMock()
+        controller._loading = lambda message: nullcontext()
+        controller.config = SimpleNamespace(nihil_resources_path=clone)
+        return upstream, clone, controller
+
+    def test_rewritten_upstream_history_resets_the_clone(self, tmp_path):
+        upstream, clone, controller = self._setup(tmp_path)
+        old_head = self._git(clone, "rev-parse", "HEAD")
+
+        # Historique réécrit en amont : plus aucun commit en commun avec le clone.
+        self._git(upstream, "commit", "--quiet", "--amend", "-m", "rewritten")
+
+        assert controller._resources_update(pinned=True) == 0
+        assert self._git(clone, "rev-parse", "HEAD") == self._git(upstream, "rev-parse", "HEAD")
+        backups = self._git(clone, "branch", "--list", "nihil-backup-*", "--format=%(objectname)")
+        assert backups == old_head
+
+    def test_reset_never_discards_uncommitted_work(self, tmp_path):
+        upstream, clone, controller = self._setup(tmp_path)
+        old_head = self._git(clone, "rev-parse", "HEAD")
+        (clone / "notes.txt").write_text("my local work")
+        self._git(upstream, "commit", "--quiet", "--amend", "-m", "rewritten")
+
+        assert controller._resources_update(pinned=True) != 0
+        assert (clone / "notes.txt").read_text() == "my local work"
+        assert self._git(clone, "rev-parse", "HEAD") == old_head
+
+    def test_refreshed_tools_do_not_block_the_next_pull(self, tmp_path):
+        upstream, clone, controller = self._setup(tmp_path)
+
+        # Premier update : le fichier suivi par git est réécrit avec la dernière version.
+        assert controller._resources_update() == 0
+        assert (clone / "tool.bin").read_text() == "latest-from-tool-author"
+
+        # nihil-resources publie ensuite une nouvelle version du même fichier.
+        (upstream / "tool.bin").write_text("v2")
+        self._git(upstream, "commit", "--quiet", "-am", "v2")
+
+        assert controller._resources_update() == 0
+        assert self._git(clone, "rev-parse", "HEAD") == self._git(upstream, "rev-parse", "HEAD")
+        assert (clone / "tool.bin").read_text() == "latest-from-tool-author"
+
+        # --pinned : retour au contenu exact du dépôt, sans rien re-télécharger.
+        assert controller._resources_update(pinned=True) == 0
+        assert (clone / "tool.bin").read_text() == "v2"
+
+    @pytest.mark.parametrize("pinned", [False, True])
+    def test_pinned_keeps_submodules_on_recorded_commits(self, tmp_path, pinned):
+        from contextlib import nullcontext
+        from nihil.cli.controller import NihilController
+
+        controller = object.__new__(NihilController)
+        controller.formatter = MagicMock()
+        controller._loading = lambda message: nullcontext()
+
+        with patch("subprocess.run", return_value=SimpleNamespace(returncode=0, stderr="")) as run:
+            assert controller._nihil_resources_pull(tmp_path, quiet=True, pinned=pinned) == 0
+
+        submodules = run.call_args_list[1].args[0]
+        assert submodules[3:7] == ["submodule", "update", "--init", "--recursive"]
+        assert ("--remote" in submodules) is not pinned

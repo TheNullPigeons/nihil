@@ -49,7 +49,7 @@ EXAMPLES = """Examples:
   nihil upgrade pentest -e TOKEN=abc   Recreate a container with an extra env var
   nihil exec pentest -e DEBUG=1 -- env Run a command with an extra env var
   nihil resources install              Clone the shared nihil-resources catalog
-  nihil resources update               git pull the local nihil-resources catalog
+  nihil resources update               git pull nihil-resources, then refresh its tools
   nihil resources sync                 Fetch tools listed in catalog/resources.toml
   nihil resources status               Show local nihil-resources status
   nihil image list                     List available and local image variants
@@ -308,7 +308,8 @@ def create_parser() -> argparse.ArgumentParser:
     resources_install = resources_subparsers.add_parser("install", help="Clone the nihil-resources repository locally")
     resources_install.add_argument("--path", "-p", default=None, metavar="PATH", help="Destination path (default: from config, fallback: ~/.nihil/nihil-resources)")
     resources_install.add_argument("--force", "-f", action="store_true", help="Re-clone even if the destination already exists (after confirmation)")
-    resources_update = resources_subparsers.add_parser("update", help="git pull the local nihil-resources repository")
+    resources_update = resources_subparsers.add_parser("update", help="git pull the local nihil-resources repository, then refresh its tools to their latest version")
+    resources_update.add_argument("--pinned", action="store_true", help="Only use what nihil-resources ships: submodules stay on their pinned commits and no tool is re-downloaded")
     resources_sync = resources_subparsers.add_parser("sync", help="Run the nihil-resources scripts/sync.py to fetch enabled tools")
     resources_sync.add_argument("--profile", default=None, help="Restrict sync to a profile (full|ad|web|defender|mobile)")
     resources_sync.add_argument("--verbose", "-v", action="store_true", help="Show the full per-resource output instead of a summary")

@@ -2841,7 +2841,7 @@ class NihilController:
         if action == "install":
             return self._resources_install(args, NIHIL_RESOURCES_REPO)
         if action == "update":
-            return self._resources_update()
+            return self._resources_update(pinned=getattr(args, "pinned", False))
         if action == "sync":
             return self._resources_sync(args)
         if action == "status":
@@ -2919,14 +2919,92 @@ class NihilController:
         print(self.formatter.success("nihil-resources installed."))
         return 0
 
-    def _resources_update(self) -> int:
+    def _resources_update(self, pinned: bool = False) -> int:
         path = self.config.nihil_resources_path
         if not (path / ".git").is_dir():
             print(self.formatter.error(
                 f"No git repository at {path}. Run 'nihil resources install' first."
             ), file=sys.stderr)
             return 1
-        return self._nihil_resources_pull(path, quiet=False)
+        self._resources_restore_managed(path)
+        rc = self._nihil_resources_pull(path, quiet=False, pinned=pinned)
+        # --pinned : on s'arrête à ce que nihil-resources publie, sans rien prendre en amont.
+        if rc != 0 or pinned:
+            return rc
+        return self._resources_refresh(path)
+
+    def _resources_restore_managed(self, path: Path) -> None:
+        """Annule les modifications locales des fichiers gérés par le catalogue.
+
+        Un refresh précédent les a réécrits : sans ça, git pull --ff-only échoue dès que
+        nihil-resources publie une nouvelle version de l'un d'eux. Rien n'est perdu,
+        _resources_refresh les re-télécharge juste après.
+        """
+        import subprocess
+        import tomllib
+
+        try:
+            with (path / "catalog" / "resources.toml").open("rb") as handle:
+                resources = tomllib.load(handle).get("resource", [])
+        except (OSError, tomllib.TOMLDecodeError):
+            return
+        targets = [
+            r["target"] for r in resources
+            if r.get("kind") in ("url", "release_asset") and r.get("target")
+        ]
+        # shortcut: ne couvre que les fichiers suivis par git ; un fichier du catalogue
+        # jamais commité puis ajouté upstream bloquerait encore le pull, à traiter si ça arrive.
+        listed = subprocess.run(
+            ["git", "-C", str(path), "ls-files", "-m", "-z", "--", "resources_list.csv", *targets],
+            capture_output=True,
+            text=True,
+        )
+        modified = [name for name in listed.stdout.split("\0") if name]
+        if modified:
+            subprocess.run(
+                ["git", "-C", str(path), "checkout", "--quiet", "HEAD", "--", *modified],
+                capture_output=True,
+                text=True,
+            )
+
+    def _resources_refresh(self, path: Path) -> int:
+        """Re-télécharge les fichiers du catalogue (url, release_asset) à leur dernière version.
+
+        Réservé à la commande explicite : trop lent et trop gourmand en appels API GitHub
+        pour l'auto-update fait à chaque démarrage de container.
+        """
+        import subprocess
+
+        script = path / "scripts" / "update.py"
+        fetched: List[str] = []
+        errors: List[str] = []
+        rc = 0
+        # Deux passes par kind : les submodules viennent d'être mis à jour par git.
+        with self._loading("Refreshing nihil-resources tools..."):
+            for kind in ("url", "release_asset"):
+                result = subprocess.run(
+                    [sys.executable, str(script), "--force", "--kind", kind],
+                    cwd=str(path),
+                    capture_output=True,
+                    text=True,
+                )
+                fetched += [line for line in result.stdout.splitlines() if line.startswith("fetch ")]
+                errors += [line for line in result.stderr.splitlines() if line.strip()]
+                rc = rc or result.returncode
+
+        fallbacks = [line for line in fetched if "pinned fallback used" in line]
+        print(self.formatter.success(f"{len(fetched)} tool(s) refreshed to their latest version."))
+        if fallbacks:
+            print(self.formatter.warning(
+                f"{len(fallbacks)} tool(s) fell back to their pinned version (latest release not resolved)."
+            ))
+        if rc != 0:
+            print(self.formatter.warning(
+                "Some tools could not be refreshed and keep the version shipped by nihil-resources:"
+            ))
+            for line in errors:
+                print(line, file=sys.stderr)
+        return rc
 
     def _resources_sync(self, args) -> int:
         import subprocess
@@ -3032,7 +3110,41 @@ class NihilController:
             print(f"Working tree: {'dirty' if dirty else 'clean'}")
         return 0
 
-    def _nihil_resources_pull(self, path: Path, quiet: bool = False) -> int:
+    def _resources_reset_to_remote(self, path: Path) -> bool:
+        """Réaligne le clone sur sa branche distante quand l'avance rapide est impossible.
+
+        Cas typique : l'historique de nihil-resources a été réécrit en amont. Renvoie False
+        sans rien toucher si le distant est injoignable ou si un reset détruirait du travail.
+        """
+        import subprocess
+
+        def git(*args: str) -> subprocess.CompletedProcess:
+            return subprocess.run(["git", "-C", str(path), *args], capture_output=True, text=True)
+
+        with self._loading("Resetting nihil-resources to the remote branch..."):
+            if git("fetch", "--quiet").returncode != 0:
+                return False
+            # Garde-fou : reset --hard effacerait des modifications non commitées.
+            # Les pointeurs de submodules bougent à chaque update, ils ne comptent pas.
+            if git("status", "--porcelain", "--untracked-files=no", "--ignore-submodules=all").stdout.strip():
+                print(self.formatter.warning(
+                    f"{path} has uncommitted changes: not resetting it. Commit or discard them, then retry."
+                ))
+                return False
+            # Les commits locaux restent récupérables dans une branche de sauvegarde.
+            backup = ""
+            if git("rev-list", "--max-count=1", "@{u}..HEAD").stdout.strip():
+                backup = f"nihil-backup-{time.strftime('%Y%m%d-%H%M%S')}"
+                git("branch", backup)
+            if git("reset", "--hard", "--quiet", "@{u}").returncode != 0:
+                return False
+        message = "nihil-resources could not be fast-forwarded: reset to the remote branch."
+        if backup:
+            message += f" Previous local commits are kept in branch '{backup}'."
+        print(self.formatter.warning(message))
+        return True
+
+    def _nihil_resources_pull(self, path: Path, quiet: bool = False, pinned: bool = False) -> int:
         import subprocess
 
         if not quiet:
@@ -3048,6 +3160,9 @@ class NihilController:
             if not quiet:
                 print(self.formatter.error("git is required to update nihil-resources."), file=sys.stderr)
             return 1
+        # Commande explicite uniquement : l'auto-update au start ne réécrit jamais le clone.
+        if result.returncode != 0 and not quiet and self._resources_reset_to_remote(path):
+            result.returncode = 0
         if result.returncode != 0:
             if quiet:
                 # Erreur silencieuse (auto-update au start) : on prévient sans bloquer
@@ -3059,13 +3174,17 @@ class NihilController:
                 if result.stderr.strip():
                     print(result.stderr.strip(), file=sys.stderr)
             return result.returncode
+        # Sans --remote, git se cale sur les commits épinglés par nihil-resources.
+        sub_args = ["submodule", "update", "--init", "--recursive"]
+        if not pinned:
+            sub_args += ["--remote", "--merge"]
         if not quiet:
-            print(self.formatter.info(f"git -C {path} submodule update --init --recursive --remote --merge"))
+            print(self.formatter.info(f"git -C {path} {' '.join(sub_args)}"))
         # --quiet masque le détail par submodule (checkout, progression de fetch) :
         # avec des dizaines de submodules, c'est le principal contributeur de bruit.
         with self._loading("Updating nihil-resources submodules..."):
             sub_result = subprocess.run(
-                ["git", "-C", str(path), "submodule", "update", "--init", "--recursive", "--remote", "--merge", "--quiet"],
+                ["git", "-C", str(path), *sub_args, "--quiet"],
                 capture_output=True,
                 text=True,
             )
