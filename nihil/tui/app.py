@@ -324,21 +324,33 @@ class NewContainerScreen(ModalScreen[Optional[List[str]]]):
 
     def compose(self) -> ComposeResult:
         with VerticalScroll(classes="dialog form"):
-            yield Label("[b]New container[/]")
-            yield Input(placeholder="name", id="name")
-            yield Select([(v, v) for v in VARIANTS], prompt="image (default from config)", id="image")
-            yield Select([(n, n) for n in ("docker", "host", "nat", "disabled")], prompt="network (default from config)", id="network")
-            yield Input(placeholder="VPN profile (.ovpn or WireGuard .conf), optional", id="vpn")
-            yield Select([("tmux", "tmux"), ("zellij", "zellij")], prompt="shell multiplexer (default from config)", id="mux")
+            yield Label("[b]New container[/]  [dim]empty fields use your nihil config[/]", classes="dialog-title")
+            with Grid(classes="fields"):
+                with Vertical():
+                    yield Label("Name")
+                    yield Input(placeholder="e.g. acme-ext", id="name", compact=True)
+                with Vertical():
+                    yield Label("Image")
+                    yield Select([(v, v) for v in VARIANTS], prompt="default", id="image", compact=True)
+                with Vertical():
+                    yield Label("Network")
+                    yield Select([(n, n) for n in ("docker", "host", "nat", "disabled")], prompt="default",
+                                 id="network", compact=True)
+                with Vertical():
+                    yield Label("Shell multiplexer")
+                    yield Select([("tmux", "tmux"), ("zellij", "zellij")], prompt="default", id="mux", compact=True)
+            yield Label("VPN profile [dim](.ovpn or WireGuard .conf, optional)[/]")
+            yield Input(placeholder="~/vpn/lab.ovpn", id="vpn", compact=True)
             with Horizontal(classes="checks"):
-                yield Checkbox("Browser UI", id="browser-ui")
-                yield Checkbox("Privileged", id="privileged")
-                yield Checkbox("Open a shell", value=True, id="shell")
-            yield Input(placeholder="extra nihil start options, e.g. --workspace ~/engagements/acme --env TARGET=10.0.0.5", id="extra")
+                yield Checkbox("Browser UI", id="browser-ui", compact=True)
+                yield Checkbox("Privileged", id="privileged", compact=True)
+                yield Checkbox("Open a shell", value=True, id="shell", compact=True)
+            yield Label("Other nihil start options [dim](optional)[/]")
+            yield Input(placeholder="--workspace ~/engagements/acme --env TARGET=10.0.0.5", id="extra", compact=True)
             yield Label("", id="error")
             with Horizontal(classes="buttons"):
-                yield Button("Create", id="create", variant="primary")
-                yield Button("Cancel (Esc)", id="cancel")
+                yield Button("Create", id="create", variant="primary", compact=True)
+                yield Button("Cancel  Esc", id="cancel", compact=True)
 
     def _argv(self) -> List[str]:
         name = self.query_one("#name", Input).value.strip()
@@ -451,39 +463,39 @@ class CommandScreen(ModalScreen[Optional[str]]):
         self.dismiss(event.value.strip() or None)
 
 
-HELP = """[b]Navigation[/]
-  1 2 3  Dashboard / Containers / Images     Tab  move focus
-  Enter  open the container page             Esc  back
-[b]Containers[/] (list or container page)
-  e      open a shell (starts the container if needed)
-  s      start / stop            r  restart
-  u      upgrade                 U  upgrade, pulling the latest image first
-  d      remove (asks first)     w  remove and wipe its nihil workspace
-  b      open the browser UI and copy its password      p  show the password (container page)
-  n      new container
-  :      run one command in the container (no input; output in Activity)
-  Space  mark / unmark (s r u U d w then act on every marked container)
-  /      filter the list            Esc  clear the filter, then the marks
-  The container page also has a Hosts tab (/etc/hosts entries: add, remove) and a VPN tab
-  (tunnel state and log, connect a profile, disconnect).
-[b]Images[/]
-  i      install / update the variant      x  uninstall
-[b]Everywhere[/]
-  D  doctor     a  show/hide activity     R  refresh (and check image updates)     ?  help     q  quit
-
-The UPDATE columns: "upgrade (u)" the local image is newer than the container's, "new image (U)" or
-"available (i)" the registry has a newer image (checked at start and on R, if updates.auto_check is on).
-
-Actions without questions run in the background (see Activity); the shell, a new container
-with a shell and uninstall run in your terminal and come back here."""
+HELP_SECTIONS = [  # (column, title, rows)
+    (0, "Navigation", [("1 2 3", "dashboard / containers / images"), ("Enter", "open the container page"),
+                       ("Esc", "back / clear filter, then marks"), ("Tab", "move focus"),
+                       ("/", "filter the list"), ("Space", "mark / unmark a container")]),
+    (0, "Images", [("i", "install / update the variant"), ("x", "uninstall")]),
+    (0, "Everywhere", [("D", "doctor"), ("a", "show / hide activity"), ("R", "refresh, check image updates"),
+                       ("?", "this help"), ("q", "quit")]),
+    (1, "Containers", [("e", "shell (starts it if needed)"), ("s", "start / stop"), ("r", "restart"),
+                       ("u", "upgrade from the local image"), ("U", "upgrade, pull the image first"),
+                       ("d", "remove, keeps the workspace"), ("w", "remove and wipe the workspace"),
+                       ("n", "new container"), (":", "run one command"),
+                       ("b", "browser UI, copies the password"), ("p", "show the password (page)")]),
+    (1, "Good to know", [("Space", "marked: s r u U d w act on all"), ("u", "Update: local image is newer"),
+                         ("U  i", "Update: registry has a newer one"), ("e n x", "run in your terminal, then back")]),
+]
+HELP = "\n\n".join(f"[b]{title}[/]\n" + "\n".join(f"  {keys:<8} {text}" for keys, text in rows)
+                    for _column, title, rows in HELP_SECTIONS)
 
 
 class HelpScreen(ModalScreen[None]):
     BINDINGS = [Binding("escape,q,question_mark", "dismiss", "Close")]
 
     def compose(self) -> ComposeResult:
-        with VerticalScroll(classes="dialog"):
-            yield Static(HELP)
+        with VerticalScroll(classes="dialog help"):
+            yield Label("[b]Keys[/]  [dim]Esc to close[/]")
+            with Horizontal(id="help-cards"):
+                for column in (0, 1):
+                    with Vertical():
+                        for _column, title, rows in (section for section in HELP_SECTIONS if section[0] == column):
+                            widget = Static("\n".join(f"[b #22d3ee]{escape(keys):<8}[/] {escape(text)}"
+                                                      for keys, text in rows), classes="card")
+                            widget.border_title = title
+                            yield widget
 
 
 # ----- container page ----------------------------------------------------------
@@ -785,8 +797,20 @@ class NihilTUI(App):
             padding: 0 1; }
     #graphs { margin-top: 1; }
     .dialog { width: 90; height: auto; max-height: 90%; border: round $accent; background: $surface; padding: 1 2; }
-    .form Input, .form Select { margin-bottom: 1; }
-    .checks, .buttons { height: auto; }
+    .dialog.help { width: 104; }
+    .dialog-title { margin-bottom: 1; }
+    .form Label { color: $text-muted; margin-top: 1; }
+    .form .dialog-title { color: $text; margin-top: 0; }
+    .form Input, .form Select { background: $panel; }
+    .fields { grid-size: 2; grid-gutter: 0 2; height: auto; }
+    .fields > Vertical { height: auto; }
+    .checks { height: auto; margin-top: 1; }
+    .checks Checkbox { margin-right: 3; background: $surface; }
+    .buttons { height: auto; margin-top: 1; }
+    .buttons Button { margin-right: 2; }
+    #help-cards { height: auto; }
+    #help-cards > Vertical { height: auto; width: 1fr; margin-right: 1; }
+    #help-cards .card { margin-bottom: 1; }
     ConfirmScreen, NewContainerScreen, VpnProfileScreen, HostsEntryScreen, CommandScreen, HelpScreen {
         align: center middle;
     }
