@@ -637,3 +637,40 @@ async def test_command_runs_in_the_background():
         await pilot.pause()
         assert not isinstance(app.screen, tui.CommandScreen)
     assert app.run_background.call_count == 1
+
+
+@aio
+async def test_container_data_and_typed_commands_are_never_read_as_markup(monkeypatch):
+    """A line like '1.2.3.4 [/]' written in /etc/hosts by a compromised container must not crash nht."""
+    box = _container("box")
+    box.exec_run.return_value = (0, b"10.0.0.1 [/]evil [b]x\n")
+    app = _app([box])
+    async with app.run_test(size=(120, 40)) as pilot:
+        await _settle(pilot)
+        await pilot.press("enter")
+        await _settle(pilot)
+        page = app.screen
+        page.query_one("#pages").active = "hosts"
+        await _settle(pilot)
+        page.hosts_action("del")
+        await pilot.pause()
+        assert "[/]evil" in str(app.screen.query_one("Label").render())
+        await pilot.press("escape")
+        await pilot.pause()
+
+    app = NihilTUI(manager=_manager([]))
+
+    class FakeProc:
+        def __init__(self, argv, **kwargs):
+            self.stdout = iter(["[/] [bold\n"])
+
+        def wait(self):
+            return 0
+
+    monkeypatch.setattr(tui.subprocess, "Popen", FakeProc)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        app.run_background(["exec", "box", "--", "nmap", "10.0.0.[1-5]", "[/]"])
+        await _settle(pilot)
+        await pilot.pause(0.2)
+        assert app.is_running

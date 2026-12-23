@@ -256,7 +256,7 @@ class ConfirmScreen(ModalScreen[bool]):
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="dialog"):
-            yield Label(self.question)
+            yield Label(escape(self.question))  # may quote container data (an /etc/hosts line)
             with Horizontal(classes="buttons"):
                 yield Button("Yes (y)", id="yes", variant="error")
                 yield Button("No (Esc)", id="no")
@@ -545,7 +545,7 @@ class ContainerScreen(Screen):
     def edit_hosts(self, command: List[str]) -> None:
         code, output = self.container.exec_run(command)
         if code != 0:
-            self.app.call_from_thread(self.app.notify, f"/etc/hosts not changed: {output.decode(errors='replace')}",
+            self.app.call_from_thread(self.app.notify, f"/etc/hosts not changed: {escape(output.decode(errors='replace'))}",
                                       severity="error")
         self.load_hosts()
 
@@ -1015,10 +1015,11 @@ class NihilTUI(App):
         except OSError as exc:
             self.call_from_thread(log.write, f"[red]{escape(str(exc))}[/]")
             code = 1
+        # The label can hold a command typed with ':' ("[" in an nmap range...): never read it as markup.
         if code == 0:
-            self.call_from_thread(self.notify, f"✓ {label}")
+            self.call_from_thread(self.notify, f"✓ {escape(label)}")
         else:
-            self.call_from_thread(self.notify, f"✗ {label} (exit {code}), see Activity", severity="error")
+            self.call_from_thread(self.notify, f"✗ {escape(label)} (exit {code}), see Activity", severity="error")
         self.call_from_thread(self.action_refresh)
 
     def run_container_action(self, action: str) -> None:
@@ -1125,7 +1126,7 @@ class NihilTUI(App):
                     try:
                         self.run_background(["exec", container.name, "--", *shlex.split(command)])
                     except ValueError as exc:
-                        self.notify(f"Invalid command: {exc}", severity="error")
+                        self.notify(f"Invalid command: {escape(str(exc))}", severity="error")
             self.push_screen(CommandScreen(container.name), done)
         self._with_container(ask)
 
