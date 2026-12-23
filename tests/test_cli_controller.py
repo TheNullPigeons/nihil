@@ -610,6 +610,29 @@ class TestWipeWorkspaceGuard:
         self._controller()._wipe_workspace("box", str(link), skip_confirm=True)
         assert (user_dir / "keep.txt").exists()
 
+    @pytest.mark.parametrize("docker_works", [True, False])
+    def test_root_owned_files_are_deleted_through_docker(self, nihil_home, capsys, docker_works):
+        import shutil
+        target = nihil_home / "workspaces" / "box"
+        target.mkdir()
+        (target / "root-owned.txt").write_text("x")
+        controller = self._controller()
+        controller.manager = MagicMock()
+        if not docker_works:
+            controller.manager.empty_directory_as_root.side_effect = RuntimeError("no local Nihil image")
+        real_rmtree, denied = shutil.rmtree, [True]
+
+        def rmtree(path):  # the host user is refused once, as with files written by the container's root
+            if denied.pop() if denied else False:
+                raise PermissionError("root-owned.txt")
+            real_rmtree(path)
+
+        with patch("shutil.rmtree", side_effect=rmtree):
+            controller._wipe_workspace("box", str(target), skip_confirm=True)
+        controller.manager.empty_directory_as_root.assert_called_once_with(str(target.resolve()))
+        assert target.exists() is not docker_works
+        assert ("sudo rm -rf" in capsys.readouterr().out) is not docker_works
+
     def test_respects_declined_confirmation(self, nihil_home, monkeypatch):
         import sys
         target = nihil_home / "workspaces" / "box"

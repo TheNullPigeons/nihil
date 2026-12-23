@@ -707,6 +707,18 @@ class NihilManager:
                 return mount.get("Source")
         return None
 
+    def empty_directory_as_root(self, path: str) -> None:
+        """Delete everything inside a host directory from a throwaway container. Files written from
+        inside a container belong to root on the host, so the user cannot remove them without sudo.
+        The caller must have checked that path is a workspace nihil created."""
+        images = self.list_images()
+        if not images:
+            raise RuntimeError("no local Nihil image to run the cleanup from")
+        self.client.containers.run(
+            images[0].id, entrypoint="/bin/sh", command=["-c", "find /wipe -mindepth 1 -delete"],
+            volumes={path: {"bind": "/wipe", "mode": "rw"}}, network_mode="none", remove=True,
+        )
+
     def get_workspace_refs(self) -> Tuple[Set[str], Set[str]]:
         """Names of all Docker containers, and every host path bind-mounted as /workspace.
         Docker errors propagate on purpose: an empty answer would make every workspace look orphaned."""

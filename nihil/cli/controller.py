@@ -15,7 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from docker.errors import APIError
+from docker.errors import APIError, DockerException
 from nihil.config import ensure_filesystem, NihilConfig, NIHIL_HOME
 from nihil.features.images import VARIANTS, VARIANT_DESCRIPTIONS
 from nihil.features.browser_ui import (
@@ -1178,8 +1178,7 @@ class NihilController:
             return 0
         errors = 0
         for name in names:
-            with self._loading(f"Deleting workspace '{name}'..."):
-                self._wipe_workspace(name, str(orphans[name]), skip_confirm=True)
+            self._wipe_workspace(name, str(orphans[name]), skip_confirm=True)
             errors += orphans[name].exists()
         return 1 if errors else 0
 
@@ -1223,13 +1222,18 @@ class NihilController:
             except ImportError:
                 pass
         try:
-            shutil.rmtree(path)
+            with self._loading(f"Deleting workspace '{path.name}'..."):
+                try:
+                    shutil.rmtree(path)
+                except PermissionError:
+                    # Files written from inside the container belong to root: Docker created them, let it delete them.
+                    self.manager.empty_directory_as_root(str(path.resolve()))
+                    shutil.rmtree(path)
             print(self.formatter.success(f"Workspace wiped: {path}"))
-        except PermissionError:
+        except (PermissionError, DockerException, RuntimeError) as e:
             print(self.formatter.warning(
-                f"Could not wipe workspace '{path}': permission denied "
-                f"(some files are likely owned by root from inside the container). "
-                f"Try: sudo rm -rf {shlex.quote(str(path))}"
+                f"Could not wipe workspace '{path}': some files are owned by root from inside the container "
+                f"and the cleanup through Docker failed ({e}). Try: sudo rm -rf {shlex.quote(str(path))}"
             ))
         except OSError as e:
             print(self.formatter.warning(f"Could not wipe workspace '{path}': {e}"))
