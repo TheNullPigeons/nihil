@@ -15,6 +15,7 @@ import shlex
 import subprocess
 import sys
 import webbrowser
+from types import SimpleNamespace
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -35,6 +36,7 @@ from textual.widgets import (
 )
 
 from nihil import __version__
+from nihil.config import NIHIL_HOME
 from nihil.cli import controller as cli
 from nihil.features import config_presets
 from nihil.features.browser_ui import load_password
@@ -71,21 +73,42 @@ def browser_ui_url(container) -> Optional[str]:
     return f"http://127.0.0.1:{env['NIHIL_BROWSER_UI_PORT']}"
 
 
+# Colours used in markup. Tables render Rich markup, which knows nothing of Textual's theme
+# variables, so they live here and change with the theme.
+PALETTES = {
+    "nihil": dict(ok="#22c55e", warn="#f59e0b", err="#ef4444", accent="#22d3ee", muted="#64748b",
+                  track="#1e293b", mem="#a78bfa", fg="#e2e8f0", ink="#070b16"),
+    "nihil-light": dict(ok="#15803d", warn="#b45309", err="#b91c1c", accent="#0e7490", muted="#64748b",
+                        track="#e2e8f0", mem="#7c3aed", fg="#0f172a", ink="#ffffff"),
+}
+C = SimpleNamespace(**PALETTES["nihil"])
 # Colours of TheNullPigeons site: near-black blue background, blue primary, cyan accent.
-NIHIL_THEME = Theme(
-    name="nihil", primary="#2563eb", secondary="#22d3ee", accent="#22d3ee", foreground="#e2e8f0",
-    background="#070b16", surface="#0d1424", panel="#121c33", success="#22c55e", warning="#f59e0b",
-    error="#ef4444", dark=True,
-)
+THEMES = [
+    Theme(name="nihil", primary="#2563eb", secondary="#22d3ee", accent="#22d3ee", foreground="#e2e8f0",
+          background="#070b16", surface="#0d1424", panel="#121c33", success="#22c55e", warning="#f59e0b",
+          error="#ef4444", dark=True),
+    Theme(name="nihil-light", primary="#2563eb", secondary="#0e7490", accent="#0e7490", foreground="#0f172a",
+          background="#f8fafc", surface="#ffffff", panel="#e2e8f0", success="#15803d", warning="#b45309",
+          error="#b91c1c", dark=False),
+]
+THEME_FILE = NIHIL_HOME / "nht-theme"
 NONE = "[dim]—[/]"
+
+
+def saved_theme() -> str:
+    try:
+        name = THEME_FILE.read_text(encoding="utf-8").strip()
+    except OSError:
+        return "nihil"
+    return name if name in PALETTES else "nihil"
 
 
 def status_markup(status: str) -> str:
     if status == "running":
-        return "[b #22c55e]● running[/]"
+        return f"[b {C.ok}]● running[/]"
     if status in ("exited", "dead", "created"):
-        return f"[#64748b]○ {status}[/]"
-    return f"[#f59e0b]◐ {status}[/]"
+        return f"[{C.muted}]○ {status}[/]"
+    return f"[{C.warn}]◐ {status}[/]"
 
 
 def _network(container) -> str:
@@ -101,7 +124,7 @@ def container_row(manager, container) -> List[str]:
         status_markup(container.status),
         escape(manager.short_image_name(container.attrs.get("Config", {}).get("Image", "?"))),
         _network(container),
-        f"[#22d3ee]{vpn}[/]" if vpn != "-" else NONE,
+        f"[{C.accent}]{vpn}[/]" if vpn != "-" else NONE,
         f":{url.rsplit(':', 1)[1]}" if url else NONE,
     ]
 
@@ -178,7 +201,7 @@ def overview_sections(manager, container, reveal: bool = False) -> List[tuple]:
         box.append(("Stopped", f"{_when(state.get('FinishedAt'))}  [dim](exit {state.get('ExitCode', '?')})[/]"))
     box += [
         ("Systemd", "yes" if config.get("Cmd") == ["systemd"] else "no"),
-        ("Privileged", "[b #ef4444]yes[/]" if host.get("Privileged") else "no"),
+        ("Privileged", f"[b {C.err}]yes[/]" if host.get("Privileged") else "no"),
         ("Capabilities", escape(", ".join(host.get("CapAdd") or [])) or NONE),
         ("Devices", escape(", ".join(d.get("PathOnHost", "?") for d in host.get("Devices") or [])) or NONE),
         ("Workspace", escape(workspace) if workspace else NONE),
@@ -191,7 +214,7 @@ def overview_sections(manager, container, reveal: bool = False) -> List[tuple]:
     if host.get("Sysctls"):
         net.append(("Sysctls", escape(", ".join(f"{k}={v}" for k, v in host["Sysctls"].items()))))
     vpn = vpn_label(container)
-    access = [("VPN", f"[#22d3ee]{vpn}[/] [dim](VPN tab)[/]" if vpn != "-" else NONE)]
+    access = [("VPN", f"[{C.accent}]{vpn}[/] [dim](VPN tab)[/]" if vpn != "-" else NONE)]
     url = browser_ui_url(container)
     if url:
         password = load_password(container.name)
@@ -209,7 +232,7 @@ def overview_sections(manager, container, reveal: bool = False) -> List[tuple]:
 
 def card(rows) -> str:
     width = max(len(Text.from_markup(label).plain) for label, _ in rows) + 2
-    return "\n".join(f"[#64748b]{label.ljust(width)}[/]{value}" for label, value in rows)
+    return "\n".join(f"[{C.muted}]{label.ljust(width)}[/]{value}" for label, value in rows)
 
 
 def container_overview(manager, container, reveal: bool = False) -> str:
@@ -267,8 +290,8 @@ def bar_graph(values, top: float = 100.0) -> str:
 def gauge(pct: float, width: int = 30) -> str:
     """A coloured bar for a percentage (green, amber from 50 %, red from 80 %)."""
     filled = max(0, min(width, round(pct / 100 * width)))
-    color = "#ef4444" if pct >= 80 else "#f59e0b" if pct >= 50 else "#22c55e"
-    return f"[{color}]{'█' * filled}[/][#1e293b]{'█' * (width - filled)}[/] [b]{pct:5.1f} %[/]"
+    color = C.err if pct >= 80 else C.warn if pct >= 50 else C.ok
+    return f"[{color}]{'█' * filled}[/][{C.track}]{'█' * (width - filled)}[/] [b]{pct:5.1f} %[/]"
 
 
 def compute_stats(raw: dict) -> Dict[str, str]:
@@ -288,10 +311,10 @@ def vpn_state(manager, container) -> tuple:
         interface = Path(config).stem if is_wireguard_config(config) else "tun0"
         code, output = container.exec_run(["ip", "-br", "addr", "show", interface])
         link = output.decode("utf-8", errors="replace").strip() if code == 0 and output else "interface not up yet"
-        rows = [("State", f"[b #22c55e]● connected[/]  {'WireGuard' if is_wireguard_config(config) else 'OpenVPN'}"),
+        rows = [("State", f"[b {C.ok}]● connected[/]  {'WireGuard' if is_wireguard_config(config) else 'OpenVPN'}"),
                 ("Config", escape(config)), ("Interface", escape(" ".join(link.split())))]
     else:
-        rows = [("State", "[#64748b]○ not connected[/]")]
+        rows = [("State", f"[{C.muted}]○ not connected[/]")]
     configured = vpn_label(container)
     rows.append(("Configured", f"{configured} [dim](mounted at creation)[/]" if configured != "-" else NONE))
     return rows, manager.vpn_log_tail(container, lines=15)
@@ -321,7 +344,7 @@ class ConfirmScreen(ModalScreen[bool]):
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="dialog confirm"):
-            yield Label("[b #f59e0b]⚠  Confirm[/]", classes="dialog-title")
+            yield Label(f"[b {C.warn}]⚠  Confirm[/]", classes="dialog-title")
             yield Label(escape(self.question))  # may quote container data (an /etc/hosts line)
             with Horizontal(classes="buttons"):
                 yield Button("Yes  y", id="yes", variant="error", compact=True)
@@ -409,7 +432,7 @@ class NewContainerScreen(ModalScreen[Optional[List[str]]]):
                                     if value not in (None, False, [], "")) or "the preset's config, no container option"
                 summary = f"[dim]{escape(summary)}[/]"
             except (OSError, ValueError) as exc:
-                summary = f"[#ef4444]{escape(str(exc))}[/]"
+                summary = f"[{C.err}]{escape(str(exc))}[/]"
         self.query_one("#preset-summary", Static).update(summary)
 
     @on(Input.Submitted)
@@ -508,6 +531,7 @@ HELP_SECTIONS = [  # (column, title, rows)
                        ("/", "filter the list"), ("Space", "mark / unmark a container")]),
     (0, "Images", [("i", "install / update the variant"), ("x", "uninstall"), ("t", "tools in the image")]),
     (0, "Everywhere", [("D", "doctor"), ("a", "show / hide activity"), ("R", "refresh, check image updates"),
+                       ("T", "light / dark theme"),
                        ("?", "this help"), ("q", "quit")]),
     (1, "Containers", [("e", "shell (starts it if needed)"), ("s", "start / stop"), ("r", "restart"),
                        ("u", "upgrade from the local image"), ("U", "upgrade, pull the image first"),
@@ -532,7 +556,7 @@ class HelpScreen(ModalScreen[None]):
                 for column in (0, 1):
                     with Vertical():
                         for _column, title, rows in (section for section in HELP_SECTIONS if section[0] == column):
-                            widget = Static("\n".join(f"[b #22d3ee]{escape(keys):<8}[/] {escape(text)}"
+                            widget = Static("\n".join(f"[b {C.accent}]{escape(keys):<8}[/] {escape(text)}"
                                                       for keys, text in rows), classes="card")
                             widget.border_title = title
                             yield widget
@@ -599,7 +623,7 @@ class ContainerScreen(Screen):
 
     def on_mount(self) -> None:
         self.query_one("#topbar", Static).update(
-            f"[b #22d3ee]◆ nihil[/] [dim]›[/] [b]{escape(self.container.name)}[/]   [dim]Esc back[/]")
+            f"[b {C.accent}]◆ nihil[/] [dim]›[/] [b]{escape(self.container.name)}[/]   [dim]Esc back[/]")
         self.query_one("#env", DataTable).add_columns("KEY", "VALUE", "SET BY")
         self.query_one("#mounts-table", DataTable).add_columns("TYPE", "SOURCE", "DESTINATION", "MODE")
         self.query_one("#hosts-table", DataTable).add_columns("ADDRESS", "NAMES")
@@ -632,11 +656,11 @@ class ContainerScreen(Screen):
         when = f"  [dim]{'up' if container.status == 'running' else 'for'} {since}[/]" if since else ""
         facts = [image, _network(container)]
         if vpn_label(container) != "-":
-            facts.append(f"[#22d3ee]{vpn_label(container)}[/]")
+            facts.append(f"[{C.accent}]{vpn_label(container)}[/]")
         if browser_ui_url(container):
             facts.append("browser UI")
         return (f"[b]{escape(container.name)}[/]   {status_markup(container.status)}{when}\n"
-                f"[#64748b]{'  ·  '.join(facts)}[/]")
+                f"[{C.muted}]{'  ·  '.join(facts)}[/]")
 
     def action_toggle_password(self) -> None:
         self.reveal = not self.reveal
@@ -777,7 +801,7 @@ class ContainerScreen(Screen):
             return None
         shown = Text(line)
         if needle:
-            shown.highlight_words([needle], style="b #070b16 on #f59e0b", case_sensitive=False)
+            shown.highlight_words([needle], style=f"b {C.ink} on {C.warn}", case_sensitive=False)
         return shown
 
     def _add_logs(self, lines: List[str]) -> None:
@@ -807,7 +831,7 @@ class ContainerScreen(Screen):
             for key, values in self.history.items():
                 values.append(numbers[key])
             shown = compute_stats(raw)
-            text = (f"[#64748b]Network[/] {shown['network']}    [#64748b]Processes[/] {shown['pids']}    "
+            text = (f"[{C.muted}]Network[/] {shown['network']}    [{C.muted}]Processes[/] {shown['pids']}    "
                     f"[dim]last {len(self.history['cpu']) * STATS_SECONDS} s, peak CPU {max(self.history['cpu']):.1f} %[/]")
         except Exception as exc:
             numbers, text = None, f"Could not read stats: {escape(str(exc))}"
@@ -820,9 +844,9 @@ class ContainerScreen(Screen):
         cpu, mem = self.history["cpu"], self.history["mem_pct"]
         cpu_card, mem_card = self.query_one("#stat-cpu", Static), self.query_one("#stat-memory", Static)
         cpu_card.border_title, mem_card.border_title = "CPU", "Memory"
-        cpu_card.update(f"{gauge(numbers['cpu'])}\n\n[#22d3ee]{bar_graph(cpu)}[/]\n[dim]0-{max([100.0, *cpu]):.0f} %[/]")
+        cpu_card.update(f"{gauge(numbers['cpu'])}\n\n[{C.accent}]{bar_graph(cpu)}[/]\n[dim]0-{max([100.0, *cpu]):.0f} %[/]")
         mem_card.update(f"{gauge(numbers['mem_pct'])}\n[dim]{_size(numbers['used'])} of {_size(numbers['limit'])}[/]\n"
-                        f"[#a78bfa]{bar_graph(mem)}[/]\n[dim]0-100 %[/]")
+                        f"[{C.mem}]{bar_graph(mem)}[/]\n[dim]0-100 %[/]")
 
 
 class ToolsScreen(Screen):
@@ -843,7 +867,7 @@ class ToolsScreen(Screen):
 
     def on_mount(self) -> None:
         name = escape(self.app.manager.short_image_name(self.ref))
-        self.query_one("#topbar", Static).update(f"[b #22d3ee]◆ nihil[/] [dim]›[/] [b]{name}[/] [dim]› tools   Esc back[/]")
+        self.query_one("#topbar", Static).update(f"[b {C.accent}]◆ nihil[/] [dim]›[/] [b]{name}[/] [dim]› tools   Esc back[/]")
         self.query_one("#tools-table", DataTable).add_columns("Tool", "Command", "Category", "Description")
         self.query_one("#tools-table", DataTable).focus()
         self.load()
@@ -866,8 +890,8 @@ class ToolsScreen(Screen):
         table = self.query_one("#tools-table", DataTable)
         table.clear()
         for name, cmd, category, description in rows:
-            table.add_row(f"[b]{escape(name)}[/]", escape(cmd), f"[#22d3ee]{escape(category)}[/]", escape(description))
-        title = f"[b]Tools[/]  [dim]{len(rows)} of {len(self.rows)}[/]" if self.rows else "[#ef4444]No tools manifest in this image.[/]"
+            table.add_row(f"[b]{escape(name)}[/]", escape(cmd), f"[{C.accent}]{escape(category)}[/]", escape(description))
+        title = f"[b]Tools[/]  [dim]{len(rows)} of {len(self.rows)}[/]" if self.rows else f"[{C.err}]No tools manifest in this image.[/]"
         self.query_one("#tools-title", Static).update(title)
 
     @on(Input.Submitted, "#tools-filter")
@@ -973,6 +997,7 @@ class NihilTUI(App):
         Binding("D", "doctor", "Doctor", show=False),
         Binding("a", "toggle_activity", "Activity", show=False),
         Binding("R", "refresh_all", "Refresh", show=False),
+        Binding("T", "toggle_theme", "Theme", show=False),
         Binding("question_mark", "help", "Help"),
         Binding("q", "quit", "Quit"),
     ]
@@ -1034,11 +1059,12 @@ class NihilTUI(App):
         yield Footer()
 
     def on_mount(self) -> None:
-        self.register_theme(NIHIL_THEME)
-        self.theme = "nihil"
         self.query_one("#containers", DataTable).add_columns(
             "Name", "Status", "Image", "Network", "VPN", "Browser UI", "CPU", "Memory", "Update")
         self.query_one("#images", DataTable).add_columns("Image", "Variant", "Status", "Size", "Used by", "Update")
+        for theme in THEMES:
+            self.register_theme(theme)
+        self.theme = saved_theme()
         self._chrome()
         activity = self.query_one("#activity", RichLog)
         activity.border_title = "Activity"
@@ -1139,7 +1165,7 @@ class NihilTUI(App):
             if needle and needle not in f"{container.name} {row[2]}".lower():
                 continue
             if container.name in self.marked:
-                row[0] = f"[b #f59e0b]✔ {escape(container.name)}[/]"
+                row[0] = f"[b {C.warn}]✔ {escape(container.name)}[/]"
             rows.append((container.name, row))
         self._fill(self.query_one("#containers", DataTable), rows)
 
@@ -1150,15 +1176,15 @@ class NihilTUI(App):
             ref = image.tags[0] if image.tags else image.id
             self.image_rows[ref] = (ref, variant)
             update = self.updates.get(ref, "unchecked") if variant else "untracked"
-            rows.append((ref, [f"[b]{escape(self._image_name(image))}[/]", variant or NONE, "[#22c55e]● installed[/]",
+            rows.append((ref, [f"[b]{escape(self._image_name(image))}[/]", variant or NONE, f"[{C.ok}]● installed[/]",
                                _size(image.attrs.get("Size", 0)), escape(", ".join(usage.get(image.id, []))) or NONE,
-                               {True: "[#f59e0b]⬆ available (i)[/]", False: "[#22c55e]✓ up to date[/]", None: "[dim]?[/]",
+                               {True: f"[{C.warn}]⬆ available (i)[/]", False: f"[{C.ok}]✓ up to date[/]", None: "[dim]?[/]",
                                 "untracked": NONE}.get(update, "[dim]checking…[/]")]))
         for variant in VARIANTS:
             if variant not in installed:
                 self.image_rows[variant] = (None, variant)
                 rows.append((variant, [f"[dim]{escape(self.manager.short_image_name(self.manager.AVAILABLE_IMAGES[variant]))}[/]",
-                                       f"[dim]{variant}[/]", "[#64748b]○ not installed[/]", NONE, NONE, NONE]))
+                                       f"[dim]{variant}[/]", f"[{C.muted}]○ not installed[/]", NONE, NONE, NONE]))
         if needle:
             rows = [(key, row) for key, row in rows if needle in f"{row[0]} {row[1]}".lower()]
         self._fill(self.query_one("#images", DataTable), rows)
@@ -1173,22 +1199,22 @@ class NihilTUI(App):
             if needle:
                 message = f"Nothing matches [b]{escape(needle)}[/].  Esc clears the filter."
             elif view == "containers":
-                message = ("[b]No container yet.[/]\n\nPress [b #22d3ee]n[/] to create one, "
+                message = (f"[b]No container yet.[/]\n\nPress [b {C.accent}]n[/] to create one, "
                            "or run [b]nihil start <name>[/] in a terminal.")
         empty.update(message)
         empty.set_class(not message, "hidden")
 
     @staticmethod
     def _cpu_cell(cpu: float) -> str:
-        color = "#ef4444" if cpu >= 80 else "#f59e0b" if cpu >= 40 else "#e2e8f0"
+        color = C.err if cpu >= 80 else C.warn if cpu >= 40 else C.fg
         return f"[{color}]{cpu:5.1f} %[/]"
 
     def _update_cell(self, container, image_current: Optional[bool]) -> str:
         if image_current is False:
-            return "[#f59e0b]⬆ upgrade (u)[/]"  # the local image is newer than the container's
+            return f"[{C.warn}]⬆ upgrade (u)[/]"  # the local image is newer than the container's
         if self.updates.get(container.attrs.get("Config", {}).get("Image")):
-            return "[#f59e0b]⬆ new image (U)[/]"  # the registry has a newer image
-        return "[#22c55e]✓[/]"
+            return f"[{C.warn}]⬆ new image (U)[/]"  # the registry has a newer image
+        return f"[{C.ok}]✓[/]"
 
     @work(thread=True, exclusive=True, group="updates")
     def check_updates(self) -> None:
@@ -1226,17 +1252,17 @@ class NihilTUI(App):
         """Top bar, sidebar counters and the title of the current view."""
         containers, images = self._data[0], self._data[1]
         running = sum(c.status == "running" for c in containers)
-        top = f"[b #22d3ee]◆ nihil[/] [dim]nht {__version__}[/]"
+        top = f"[b {C.accent}]◆ nihil[/] [dim]nht {__version__}[/]"
         if containers or images:
-            top += (f"   [#22c55e]● {running} running[/]  [#64748b]○ {len(containers) - running} stopped[/]"
+            top += (f"   [{C.ok}]● {running} running[/]  [{C.muted}]○ {len(containers) - running} stopped[/]"
                     f"  [dim]·  {len(images)} image{'s' * (len(images) != 1)}[/]")
         if self.marked:
-            top += f"   [b #f59e0b]{len(self.marked)} marked[/]"
+            top += f"   [b {C.warn}]{len(self.marked)} marked[/]"
         if self.tasks:
             now = time.monotonic()
             running = [f"{escape(task)} {_elapsed(now - start)}" for task, start in list(self.tasks.items())[:2]]
             shown = ", ".join(running) + (f" +{len(self.tasks) - 2}" if len(self.tasks) > 2 else "")
-            top += f"   [b #f59e0b]⟳ {shown}[/]"
+            top += f"   [b {C.warn}]⟳ {shown}[/]"
         self.query_one("#topbar", Static).update(top)
         counts = {"dashboard": "", "containers": f"{running}/{len(containers)}", "images": str(len(images))}
         icons = {"dashboard": "◈", "containers": "▣", "images": "◇"}
@@ -1244,7 +1270,7 @@ class NihilTUI(App):
             self.query_one(f"#nav-label-{view}", Label).update(f"{icons[view]} {title:<13}[dim]{counts[view]:>5}[/]")
         title, hints = self.VIEWS[self._view()]
         needle = self.query_one("#filter", Input).value.strip()
-        extra = f"   [#f59e0b]filter: {escape(needle)}[/]" if needle else ""
+        extra = f"   [{C.warn}]filter: {escape(needle)}[/]" if needle else ""
         self.query_one("#view-title", Static).update(f"[b]{title}[/]{extra}")
         self.query_one("#view-hints", Static).update(hints)
         self._empty_state(needle)
@@ -1292,9 +1318,9 @@ class NihilTUI(App):
                     if "⬆" in self._update_cell(c, current.get(c.name))]
         size = _size(sum(i.attrs.get("Size", 0) for i in images))
         tiles = {
-            "running": ("Running", f"[b #22c55e]{len(running)}[/] [dim]/ {len(containers)}[/]", "containers"),
-            "images": ("Images", f"[b #22d3ee]{len(images)}[/]", f"{size} on disk"),
-            "updates": ("Updates", f"[b {'#f59e0b' if outdated else '#22c55e'}]{len(outdated)}[/]",
+            "running": ("Running", f"[b {C.ok}]{len(running)}[/] [dim]/ {len(containers)}[/]", "containers"),
+            "images": ("Images", f"[b {C.accent}]{len(images)}[/]", f"{size} on disk"),
+            "updates": ("Updates", f"[b {C.warn if outdated else C.ok}]{len(outdated)}[/]",
                         "containers to upgrade (u / U)" if outdated else "everything is current"),
         }
         for key, (title, value, caption) in tiles.items():
@@ -1309,7 +1335,7 @@ class NihilTUI(App):
             if browser_ui_url(c):
                 extra.append("browser UI")
             load = f"  [dim]{stats['cpu']:.0f} % cpu[/]" if stats else ""
-            dot = "[#22c55e]●[/]" if c.status == "running" else "[#64748b]○[/]"
+            dot = f"[{C.ok}]●[/]" if c.status == "running" else f"[{C.muted}]○[/]"
             lines.append(f"{dot} [b]{escape(c.name)}[/]  [dim]{escape(self.manager.short_image_name(c.attrs.get('Config', {}).get('Image', '?')))}"
                          f"{'  ·  ' + '  ·  '.join(extra) if extra else ''}[/]{load}")
         box = self.query_one("#dash-containers", Static)
@@ -1551,6 +1577,22 @@ class NihilTUI(App):
     def action_refresh_all(self) -> None:
         self.action_refresh()
         self.check_updates()
+
+    def watch_theme(self, theme: str) -> None:
+        C.__dict__.update(PALETTES.get(theme, PALETTES["nihil"]))
+        if self.is_mounted:
+            self._render()
+            if isinstance(self.screen, ContainerScreen):
+                self.screen._shown = None  # same container, new colours: redraw anyway
+                self.screen.show(self.screen.container)
+
+    def action_toggle_theme(self) -> None:
+        self.theme = "nihil-light" if self.theme == "nihil" else "nihil"
+        try:
+            THEME_FILE.write_text(self.theme + "\n", encoding="utf-8")
+        except OSError:
+            pass  # still switched for this session
+        self.notify(f"Theme: {'light' if self.theme == 'nihil-light' else 'dark'}")
 
     def action_toggle_activity(self) -> None:
         self._activity_visible(self.query_one("#activity", RichLog).has_class("hidden"))

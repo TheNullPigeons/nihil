@@ -48,6 +48,12 @@ def _container(name, status="running", env=(), network="bridge"):
     return container
 
 
+@pytest.fixture(autouse=True)
+def _own_theme_file(monkeypatch, tmp_path):
+    """Never read or write the user's ~/.nihil/nht-theme."""
+    monkeypatch.setattr(tui, "THEME_FILE", tmp_path / "nht-theme")
+
+
 def _manager(containers):
     manager = MagicMock()
     manager.short_image_name = NihilManager.short_image_name
@@ -917,3 +923,23 @@ async def test_new_container_without_presets(monkeypatch):
         await pilot.press("n")
         await pilot.pause()
         assert app.screen.query_one("#preset").disabled
+
+
+@aio
+async def test_light_theme_switches_markup_colours_and_is_remembered(tmp_path):
+    app = _app([_container("box")])
+    try:
+        async with app.run_test() as pilot:
+            await _settle(pilot)
+            assert app.theme == "nihil" and tui.status_markup("running") == "[b #22c55e]● running[/]"
+            await pilot.press("T")
+            await pilot.pause()
+            assert app.theme == "nihil-light" and "#15803d" in tui.status_markup("running")
+            cell = app.query_one("#containers").get_row_at(0)[1]
+            assert "#15803d" in cell  # the table was redrawn with the light colours
+        assert (tmp_path / "nht-theme").read_text().strip() == "nihil-light"
+        assert tui.saved_theme() == "nihil-light"
+        (tmp_path / "nht-theme").write_text("../../etc\n")
+        assert tui.saved_theme() == "nihil"  # unknown names fall back to the default
+    finally:
+        tui.C.__dict__.update(tui.PALETTES["nihil"])
