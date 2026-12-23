@@ -307,11 +307,12 @@ class ConfirmScreen(ModalScreen[bool]):
         self.question = question
 
     def compose(self) -> ComposeResult:
-        with Vertical(classes="dialog"):
+        with Vertical(classes="dialog confirm"):
+            yield Label("[b #f59e0b]⚠  Confirm[/]", classes="dialog-title")
             yield Label(escape(self.question))  # may quote container data (an /etc/hosts line)
             with Horizontal(classes="buttons"):
-                yield Button("Yes (y)", id="yes", variant="error")
-                yield Button("No (Esc)", id="no")
+                yield Button("Yes  y", id="yes", variant="error", compact=True)
+                yield Button("No  Esc", id="no", compact=True)
 
     @on(Button.Pressed)
     def _answer(self, event: Button.Pressed) -> None:
@@ -398,13 +399,16 @@ class VpnProfileScreen(ModalScreen[Optional[tuple]]):
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="dialog form"):
-            yield Label("[b]Connect a VPN profile[/] (replaces the tunnel running in the container)")
-            yield Input(placeholder="path to a .ovpn or WireGuard .conf file", id="profile")
-            yield Input(placeholder="username, only for OpenVPN auth-user-pass (the password is asked in the terminal)", id="user")
+            yield Label("[b]Connect a VPN profile[/]  [dim]replaces the tunnel running in the container[/]",
+                        classes="dialog-title")
+            yield Label("Profile [dim](.ovpn or WireGuard .conf)[/]")
+            yield Input(placeholder="~/vpn/lab.ovpn", id="profile", compact=True)
+            yield Label("Username [dim](OpenVPN auth-user-pass only; the password is asked in the terminal)[/]")
+            yield Input(placeholder="optional", id="user", compact=True)
             yield Label("", id="error")
             with Horizontal(classes="buttons"):
-                yield Button("Connect", id="connect", variant="primary")
-                yield Button("Cancel (Esc)", id="cancel")
+                yield Button("Connect", id="connect", variant="primary", compact=True)
+                yield Button("Cancel  Esc", id="cancel", compact=True)
 
     @on(Input.Submitted)
     @on(Button.Pressed, "#connect")
@@ -425,13 +429,15 @@ class HostsEntryScreen(ModalScreen[Optional[str]]):
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="dialog form"):
-            yield Label("[b]Add an /etc/hosts entry[/]")
-            yield Input(placeholder="IP address, e.g. 10.10.11.42", id="address")
-            yield Input(placeholder="hostnames, e.g. dc01.corp.local corp.local", id="names")
+            yield Label("[b]Add an /etc/hosts entry[/]", classes="dialog-title")
+            yield Label("IP address")
+            yield Input(placeholder="10.10.11.42", id="address", compact=True)
+            yield Label("Hostnames [dim](space separated)[/]")
+            yield Input(placeholder="dc01.corp.local corp.local", id="names", compact=True)
             yield Label("", id="error")
             with Horizontal(classes="buttons"):
-                yield Button("Add", id="add", variant="primary")
-                yield Button("Cancel (Esc)", id="cancel")
+                yield Button("Add", id="add", variant="primary", compact=True)
+                yield Button("Cancel  Esc", id="cancel", compact=True)
 
     @on(Input.Submitted)
     @on(Button.Pressed, "#add")
@@ -455,8 +461,9 @@ class CommandScreen(ModalScreen[Optional[str]]):
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="dialog form"):
-            yield Label(f"[b]Run a command in {escape(self.container_name)}[/] (output in Activity, no input)")
-            yield Input(placeholder="e.g. nmap -sV 10.10.11.42", id="command")
+            yield Label(f"[b]Run in {escape(self.container_name)}[/]  [dim]output in Activity · no input · Esc cancels[/]",
+                        classes="dialog-title")
+            yield Input(placeholder="nmap -sV 10.10.11.42", id="command", compact=True)
 
     @on(Input.Submitted)
     def _run(self, event: Input.Submitted) -> None:
@@ -782,7 +789,9 @@ class NihilTUI(App):
     #tiles { grid-size: 3; grid-gutter: 1 2; height: auto; padding: 0 1; }
     .tile { height: 4; border: round $panel-lighten-2; border-title-color: $text-muted; padding: 0 1; }
     #dash-cards { grid-size: 2; grid-columns: 2fr 1fr; grid-gutter: 1 2; height: auto; padding: 1 1; }
-    #activity { height: 10; border-top: solid $accent; }
+    #activity { height: 12; border: round $panel-lighten-2; border-title-color: $accent; margin: 0 1; }
+    #empty { padding: 2 4; color: $text-muted; height: auto; }
+    #empty.hidden { display: none; }
     #activity.hidden { display: none; }
     #hero { height: auto; padding: 1 2 0 2; }
     #actions { height: auto; padding: 1 2; }
@@ -798,6 +807,7 @@ class NihilTUI(App):
     #graphs { margin-top: 1; }
     .dialog { width: 90; height: auto; max-height: 90%; border: round $accent; background: $surface; padding: 1 2; }
     .dialog.help { width: 104; }
+    .dialog.confirm { width: 70; border: round $warning; }
     .dialog-title { margin-bottom: 1; }
     .form Label { color: $text-muted; margin-top: 1; }
     .form .dialog-title { color: $text; margin-top: 0; }
@@ -894,6 +904,7 @@ class NihilTUI(App):
                             yield Static(id="dash-system", classes="card")
                     yield DataTable(id="containers", cursor_type="row", zebra_stripes=True)
                     yield DataTable(id="images", cursor_type="row", zebra_stripes=True)
+                yield Static(id="empty", classes="hidden")
         yield RichLog(id="activity", highlight=False, markup=True, wrap=True, max_lines=2000, classes="hidden")
         yield Footer()
 
@@ -904,7 +915,10 @@ class NihilTUI(App):
             "Name", "Status", "Image", "Network", "VPN", "Browser UI", "CPU", "Memory", "Update")
         self.query_one("#images", DataTable).add_columns("Image", "Variant", "Status", "Size", "Used by", "Update")
         self._chrome()
-        self.query_one("#activity", RichLog).write("[dim]Activity: output of the actions run from nht.[/]")
+        activity = self.query_one("#activity", RichLog)
+        activity.border_title = "Activity"
+        activity.border_subtitle = "a to hide"
+        activity.write("[dim]Output of the actions run from nht.[/]")
         self.query_one("#sidebar", ListView).index = 1
         self.query_one("#containers", DataTable).focus()
         self.action_refresh()
@@ -1021,6 +1035,19 @@ class NihilTUI(App):
         self._fill(self.query_one("#images", DataTable), rows)
         self._update_title()
         self._dashboard()
+        self._empty_state(needle)
+
+    def _empty_state(self, needle: str) -> None:
+        view, empty = self._view(), self.query_one("#empty", Static)
+        message = ""
+        if view != "dashboard" and not self.query_one(f"#{view}", DataTable).row_count:
+            if needle:
+                message = f"Nothing matches [b]{escape(needle)}[/].  Esc clears the filter."
+            elif view == "containers":
+                message = ("[b]No container yet.[/]\n\nPress [b #22d3ee]n[/] to create one, "
+                           "or run [b]nihil start <name>[/] in a terminal.")
+        empty.update(message)
+        empty.set_class(not message, "hidden")
 
     @staticmethod
     def _cpu_cell(cpu: float) -> str:
@@ -1086,6 +1113,7 @@ class NihilTUI(App):
         extra = f"   [#f59e0b]filter: {escape(needle)}[/]" if needle else ""
         self.query_one("#view-title", Static).update(f"[b]{title}[/]{extra}")
         self.query_one("#view-hints", Static).update(hints)
+        self._empty_state(needle)
 
     # ----- filter and marks -----------------------------------------------------------
 

@@ -688,7 +688,7 @@ async def test_container_data_and_typed_commands_are_never_read_as_markup(monkey
         await _settle(pilot)
         page.hosts_action("del")
         await pilot.pause()
-        assert "[/]evil" in str(app.screen.query_one("Label").render())
+        assert "[/]evil" in str(app.screen.query("Label")[1].render())
         await pilot.press("escape")
         await pilot.pause()
 
@@ -738,3 +738,18 @@ def test_gauge_colours_by_load():
     assert Text.from_markup(tui.gauge(50, width=10)).plain == "██████████  50.0 %"
     assert "#22c55e" in tui.gauge(10) and "#f59e0b" in tui.gauge(60) and "#ef4444" in tui.gauge(95)
     assert Text.from_markup(tui.gauge(250, width=4)).plain.startswith("████")  # several cores: capped bar
+
+
+@aio
+async def test_empty_lists_say_what_to_do():
+    app = _app([])
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        empty = app.query_one("#empty")
+        assert not empty.has_class("hidden") and "press n" in str(empty.render()).lower().replace("[b #22d3ee]", "").replace("[/]", "")
+        await pilot.press("3")
+        await pilot.pause()
+        assert empty.has_class("hidden")  # the images view always lists the variants
+        await pilot.press("slash", "z", "z", "z")
+        await pilot.pause()
+        assert "Nothing matches" in str(empty.render())
