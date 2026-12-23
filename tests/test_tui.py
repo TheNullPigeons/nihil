@@ -213,7 +213,7 @@ async def test_stats_tab_shows_live_stats():
         await _settle(pilot)
         app.screen.query_one("#pages").active = "stats"  # opening the tab loads the stats
         await _settle(pilot)
-        assert "PIDS" in str(app.screen.query_one("#stats-text").render())
+        assert "Processes" in str(app.screen.query_one("#stats-text").render())
     box.stats.assert_called_with(stream=False)
 
 
@@ -420,12 +420,12 @@ def test_vpn_status_reads_the_tunnel_and_the_log():
     manager._running_vpn_config.return_value = "/opt/nihil/vpn/wg0.conf"
     manager.vpn_log_tail.return_value = "[#] ip link add wg0 type wireguard"
     text = tui.vpn_status(manager, box)
-    assert "Connected" in text and "WireGuard" in text and "10.8.0.2/32" in text and "ip link add wg0" in text
+    assert "connected" in text and "WireGuard" in text and "10.8.0.2/32" in text and "ip link add wg0" in text
     box.exec_run.assert_called_with(["ip", "-br", "addr", "show", "wg0"])
 
     manager._running_vpn_config.return_value = None
     manager.vpn_log_tail.return_value = ""
-    assert "Not connected" in tui.vpn_status(manager, box)
+    assert "not connected" in tui.vpn_status(manager, box)
 
 
 @aio
@@ -443,7 +443,7 @@ async def test_vpn_tab_actions(tmp_path):
         page = app.screen
         page.query_one("#pages").active = "vpn"
         await _settle(pilot)
-        assert "Not connected" in str(page.query_one("#vpn-text").render())
+        assert "not connected" in str(page.query_one("#vpn-text").render())
 
         page.vpn_action("managed")
         app.run_background.assert_called_with(["start", "box", "--no-shell"])
@@ -590,7 +590,7 @@ async def test_stats_tab_draws_cpu_and_memory_graphs():
         await _settle(pilot)
         assert list(page.history["cpu"]) == [10.0, 40.0]
         assert "peak CPU 40.0 %" in str(page.query_one("#stats-text").render())
-        assert "▂▄" in str(page.query_one("#graphs").render())  # absolute 0-100 scale
+        assert "▂▄" in str(page.query_one("#stat-cpu").render())  # absolute 0-100 scale
 
 
 def test_bar_graph_uses_an_absolute_scale():
@@ -729,3 +729,9 @@ def test_since_and_cards():
     assert tui._since("2026-12-04T11:00:00Z", now) == "2h 30m"
     assert tui._since("0001-01-01T00:00:00Z", now) == "" and tui._since("garbage", now) == ""
     assert Text.from_markup(tui.card([("A", "1"), ("Longer", "[b]2[/]")])).plain == "A       1\nLonger  2"
+
+
+def test_gauge_colours_by_load():
+    assert Text.from_markup(tui.gauge(50, width=10)).plain == "██████████  50.0 %"
+    assert "#22c55e" in tui.gauge(10) and "#f59e0b" in tui.gauge(60) and "#ef4444" in tui.gauge(95)
+    assert Text.from_markup(tui.gauge(250, width=4)).plain.startswith("████")  # several cores: capped bar

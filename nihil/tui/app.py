@@ -251,6 +251,13 @@ def bar_graph(values, top: float = 100.0) -> str:
     return "".join(BARS[round(v / top * (len(BARS) - 1))] for v in values)
 
 
+def gauge(pct: float, width: int = 30) -> str:
+    """A coloured bar for a percentage (green, amber from 50 %, red from 80 %)."""
+    filled = max(0, min(width, round(pct / 100 * width)))
+    color = "#ef4444" if pct >= 80 else "#f59e0b" if pct >= 50 else "#22c55e"
+    return f"[{color}]{'█' * filled}[/][#1e293b]{'█' * (width - filled)}[/] [b]{pct:5.1f} %[/]"
+
+
 def compute_stats(raw: dict) -> Dict[str, str]:
     n = stats_numbers(raw)
     return {
@@ -261,22 +268,25 @@ def compute_stats(raw: dict) -> Dict[str, str]:
     }
 
 
-def vpn_status(manager, container) -> str:
-    """Tunnel state read inside a running container: config in use, interface, end of vpn.log."""
+def vpn_state(manager, container) -> tuple:
+    """(tunnel card rows, end of vpn.log) read inside a running container."""
     config = manager._running_vpn_config(container)
     if config:
         interface = Path(config).stem if is_wireguard_config(config) else "tun0"
         code, output = container.exec_run(["ip", "-br", "addr", "show", interface])
         link = output.decode("utf-8", errors="replace").strip() if code == 0 and output else "interface not up yet"
-        lines = [f"[green]Connected[/]  ({'WireGuard' if is_wireguard_config(config) else 'OpenVPN'})",
-                 f"  Config     {escape(config)}", f"  Interface  {escape(link)}"]
+        rows = [("State", f"[b #22c55e]● connected[/]  {'WireGuard' if is_wireguard_config(config) else 'OpenVPN'}"),
+                ("Config", escape(config)), ("Interface", escape(" ".join(link.split())))]
     else:
-        lines = ["[red]Not connected[/]"]
-    if vpn_label(container) != "-":
-        lines.append(f"  Configured {vpn_label(container)} (mounted at creation; 'Connect configured VPN' brings it back)")
-    log = manager.vpn_log_tail(container, lines=15)
-    lines += ["", "[b cyan]/var/log/nihil/vpn.log[/]", escape(log) if log else "[dim]empty[/]"]
-    return "\n".join(lines)
+        rows = [("State", "[#64748b]○ not connected[/]")]
+    configured = vpn_label(container)
+    rows.append(("Configured", f"{configured} [dim](mounted at creation)[/]" if configured != "-" else NONE))
+    return rows, manager.vpn_log_tail(container, lines=15)
+
+
+def vpn_status(manager, container) -> str:
+    rows, log = vpn_state(manager, container)
+    return Text.from_markup(card(rows)).plain + "\n\n" + (log or "vpn.log is empty")
 
 
 def _size(num: float) -> str:
@@ -512,21 +522,25 @@ class ContainerScreen(Screen):
             with TabPane("Logs", id="logs"):
                 yield RichLog(id="log", highlight=False, markup=False, wrap=True, max_lines=5000)
             with TabPane("Stats", id="stats"):
-                yield Static("Stats are shown while the container runs.", id="stats-text")
-                yield Static("", id="graphs")
-            with TabPane("Hosts", id="hosts"):
-                with Horizontal(classes="buttons"):
-                    yield Button("Add entry", id="hosts-add", variant="primary")
-                    yield Button("Remove selected", id="hosts-del", variant="error")
-                    yield Label("  [dim]/etc/hosts of the container, kept across nihil stop/start[/]")
-                yield DataTable(id="hosts-table", cursor_type="row")
-            with TabPane("VPN", id="vpn"):
-                with Horizontal(classes="buttons"):
-                    yield Button("Connect configured VPN", id="vpn-managed")
-                    yield Button("Connect a profile...", id="vpn-profile", variant="primary")
-                    yield Button("Disconnect", id="vpn-down", variant="error")
                 with VerticalScroll():
-                    yield Static("VPN state is shown while the container runs.", id="vpn-text")
+                    yield Static("[dim]Stats are shown while the container runs.[/]", id="stats-text")
+                    with Grid(id="stat-cards"):
+                        for title in ("CPU", "Memory"):
+                            yield Static(id=f"stat-{title.lower()}", classes="card")
+            with TabPane("Hosts", id="hosts"):
+                with Horizontal(classes="tab-actions"):
+                    yield Button("+ Add entry", id="hosts-add", variant="primary", compact=True)
+                    yield Button("Remove selected", id="hosts-del", variant="error", compact=True)
+                    yield Label("[dim]/etc/hosts of the container, kept across nihil stop/start[/]")
+                yield DataTable(id="hosts-table", cursor_type="row", zebra_stripes=True)
+            with TabPane("VPN", id="vpn"):
+                with Horizontal(classes="tab-actions"):
+                    yield Button("Connect configured VPN", id="vpn-managed", compact=True)
+                    yield Button("Connect a profile…", id="vpn-profile", variant="primary", compact=True)
+                    yield Button("Disconnect", id="vpn-down", variant="error", compact=True)
+                with VerticalScroll():
+                    yield Static("[dim]VPN state is shown while the container runs.[/]", id="vpn-text", classes="card")
+                    yield Static(id="vpn-log", classes="card")
         yield Footer()
 
     def on_mount(self) -> None:
@@ -680,10 +694,17 @@ class ContainerScreen(Screen):
     @work(thread=True, exclusive=True, group="vpn")
     def load_vpn(self) -> None:
         try:
-            text = vpn_status(self.app.manager, self.container)
+            rows, log = vpn_state(self.app.manager, self.container)
+            text, log = card(rows), escape(log) if log else "[dim]empty[/]"
         except Exception as exc:
-            text = f"Could not read the VPN state: {escape(str(exc))}"
-        self.app.call_from_thread(self.query_one("#vpn-text", Static).update, text)
+            text, log = f"Could not read the VPN state: {escape(str(exc))}", ""
+        self.app.call_from_thread(self._show_vpn, text, log)
+
+    def _show_vpn(self, text: str, log: str) -> None:
+        tunnel, log_card = self.query_one("#vpn-text", Static), self.query_one("#vpn-log", Static)
+        tunnel.border_title, log_card.border_title = "Tunnel", "/var/log/nihil/vpn.log"
+        tunnel.update(text)
+        log_card.update(log)
 
     @work(thread=True, exclusive=True, group="logs")
     def load_logs(self) -> None:
@@ -704,18 +725,23 @@ class ContainerScreen(Screen):
             numbers = stats_numbers(raw)
             for key, values in self.history.items():
                 values.append(numbers[key])
-            text = "\n".join(f"[b]{key.upper():<9}[/] {value}" for key, value in compute_stats(raw).items())
-            text += f"\n[dim]graphs: last {len(self.history['cpu']) * STATS_SECONDS} s, peak CPU {max(self.history['cpu']):.1f} %[/]"
+            shown = compute_stats(raw)
+            text = (f"[#64748b]Network[/] {shown['network']}    [#64748b]Processes[/] {shown['pids']}    "
+                    f"[dim]last {len(self.history['cpu']) * STATS_SECONDS} s, peak CPU {max(self.history['cpu']):.1f} %[/]")
         except Exception as exc:
-            text = f"Could not read stats: {escape(str(exc))}"
-        self.app.call_from_thread(self._show_stats, text)
+            numbers, text = None, f"Could not read stats: {escape(str(exc))}"
+        self.app.call_from_thread(self._show_stats, text, numbers)
 
-    def _show_stats(self, text: str) -> None:
+    def _show_stats(self, text: str, numbers: Optional[Dict[str, float]] = None) -> None:
         self.query_one("#stats-text", Static).update(text)
+        if numbers is None:
+            return
         cpu, mem = self.history["cpu"], self.history["mem_pct"]
-        self.query_one("#graphs", Static).update(
-            f"[b]CPU %[/]    [dim](0-{max([100.0, *cpu]):.0f})[/]\n[cyan]{bar_graph(cpu)}[/]\n\n"
-            f"[b]Memory %[/] [dim](0-100)[/]\n[magenta]{bar_graph(mem)}[/]")
+        cpu_card, mem_card = self.query_one("#stat-cpu", Static), self.query_one("#stat-memory", Static)
+        cpu_card.border_title, mem_card.border_title = "CPU", "Memory"
+        cpu_card.update(f"{gauge(numbers['cpu'])}\n\n[#22d3ee]{bar_graph(cpu)}[/]\n[dim]0-{max([100.0, *cpu]):.0f} %[/]")
+        mem_card.update(f"{gauge(numbers['mem_pct'])}\n[dim]{_size(numbers['used'])} of {_size(numbers['limit'])}[/]\n"
+                        f"[#a78bfa]{bar_graph(mem)}[/]\n[dim]0-100 %[/]")
 
 
 # ----- main app ----------------------------------------------------------------
@@ -746,7 +772,12 @@ class NihilTUI(App):
     #hero { height: auto; padding: 1 2 0 2; }
     #actions { height: auto; padding: 1 2; }
     #actions Button { margin-right: 2; }
-    #cards { grid-size: 2; grid-gutter: 1 2; height: auto; padding: 1 1; }
+    #cards, #stat-cards { grid-size: 2; grid-gutter: 1 2; height: auto; padding: 1 1; }
+    #stats-text { padding: 1 2 0 2; }
+    .tab-actions { height: auto; padding: 1 1 0 1; }
+    .tab-actions Button { margin-right: 2; }
+    .tab-actions Label { padding-left: 1; }
+    #vpn-text, #vpn-log { margin: 1 1 0 1; }
     .card { height: auto; border: round $panel-lighten-2; border-title-color: $accent; border-title-style: bold;
             padding: 0 1; }
     #graphs { margin-top: 1; }
