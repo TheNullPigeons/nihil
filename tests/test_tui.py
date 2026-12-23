@@ -830,3 +830,28 @@ async def test_list_keys_are_off_on_the_tools_page():
         assert isinstance(app.screen, tui.ToolsScreen)
     app.run_background.assert_not_called()
     app.run_cli.assert_not_called()
+
+
+@aio
+async def test_logs_can_be_filtered_while_they_follow():
+    box = _container("box")
+    box.logs.return_value = b"[NIHIL] ready\nnmap done\n[NIHIL] VPN up [x]\n"
+    app = _app([box])
+    async with app.run_test(size=(120, 40)) as pilot:
+        await _settle(pilot)
+        await pilot.press("enter")
+        await _settle(pilot)
+        page = app.screen
+        page.query_one("#pages").active = "logs"
+        await pilot.pause()
+        log = page.query_one("#log")
+        assert len(log.lines) == 3
+        page.query_one("#log-filter").value = "nihil"
+        await pilot.pause()
+        assert [line.text for line in log.lines] == ["[NIHIL] ready", "[NIHIL] VPN up [x]"]
+        page._add_logs(["later line", "[nihil] new"])  # new logs keep the filter
+        await pilot.pause()
+        assert [line.text for line in log.lines][-1] == "[nihil] new" and len(log.lines) == 3
+        page.query_one("#log-filter").value = ""
+        await pilot.pause()
+        assert len(log.lines) == 5

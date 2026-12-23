@@ -42,6 +42,7 @@ REFRESH_SECONDS = 3
 STATS_SECONDS = 2
 LIST_STATS_SECONDS = 5
 HISTORY = 90  # stats samples kept for the graphs (3 min at STATS_SECONDS)
+LOG_LINES = 5000
 NIHIL_CMD = [sys.executable, "-c", "from nihil.cli.controller import main; raise SystemExit(main())"]
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
@@ -517,6 +518,7 @@ class ContainerScreen(Screen):
         self._log_since: Optional[int] = None
         self._shown = None
         self.reveal = False
+        self.log_lines: deque = deque(maxlen=LOG_LINES)
         self.history = {"cpu": deque(maxlen=HISTORY), "mem_pct": deque(maxlen=HISTORY)}
 
     def compose(self) -> ComposeResult:
@@ -539,7 +541,8 @@ class ContainerScreen(Screen):
             with TabPane("Mounts", id="mounts"):
                 yield DataTable(id="mounts-table", cursor_type="row")
             with TabPane("Logs", id="logs"):
-                yield RichLog(id="log", highlight=False, markup=False, wrap=True, max_lines=5000)
+                yield Input(placeholder="filter the logs (case insensitive)", id="log-filter", compact=True)
+                yield RichLog(id="log", highlight=False, markup=False, wrap=True, max_lines=LOG_LINES)
             with TabPane("Stats", id="stats"):
                 with VerticalScroll():
                     yield Static("[dim]Stats are shown while the container runs.[/]", id="stats-text")
@@ -735,7 +738,34 @@ class ContainerScreen(Screen):
         except Exception as exc:
             text = f"Could not read logs: {exc}\n"
         if text:
-            self.app.call_from_thread(self.query_one("#log", RichLog).write, ANSI.sub("", text.rstrip("\n")))
+            self.app.call_from_thread(self._add_logs, ANSI.sub("", text.rstrip("\n")).splitlines())
+
+    def _log_line(self, line: str, needle: str) -> Optional[Text]:
+        if needle and needle not in line.lower():
+            return None
+        shown = Text(line)
+        if needle:
+            shown.highlight_words([needle], style="b #070b16 on #f59e0b", case_sensitive=False)
+        return shown
+
+    def _add_logs(self, lines: List[str]) -> None:
+        self.log_lines.extend(lines)
+        needle = self.query_one("#log-filter", Input).value.strip().lower()
+        log = self.query_one("#log", RichLog)
+        for line in lines:
+            shown = self._log_line(line, needle)
+            if shown is not None:
+                log.write(shown)
+
+    @on(Input.Changed, "#log-filter")
+    def _filter_logs(self) -> None:
+        needle = self.query_one("#log-filter", Input).value.strip().lower()
+        log = self.query_one("#log", RichLog)
+        log.clear()
+        for line in self.log_lines:
+            shown = self._log_line(line, needle)
+            if shown is not None:
+                log.write(shown)
 
     @work(thread=True, exclusive=True, group="stats")
     def load_stats(self) -> None:
@@ -855,6 +885,7 @@ class NihilTUI(App):
     #cards, #stat-cards { grid-size: 2; grid-gutter: 1 2; height: auto; padding: 1 1; }
     #stats-text { padding: 1 2 0 2; }
     #tools-filter { margin: 0 2 1 2; background: $panel; }
+    #log-filter { margin: 1 1; background: $panel; }
     #tools-table { margin: 0 1; }
     .tab-actions { height: auto; padding: 1 1 0 1; }
     .tab-actions Button { margin-right: 2; }
