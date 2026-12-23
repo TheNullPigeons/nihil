@@ -2,6 +2,7 @@
 
 import asyncio
 import functools
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -311,7 +312,7 @@ async def test_browser_password_is_hidden_until_asked(monkeypatch):
         monkeypatch.setattr(app, "notify", lambda msg, **kw: notes.append(msg))
         await pilot.press("enter")
         await _settle(pilot)
-        overview = app.screen.query_one("#overview-text")
+        overview = app.screen.query_one("#card-access")
         assert "s3cret" not in str(overview.render())
         await pilot.press("p")
         await pilot.pause()
@@ -720,3 +721,11 @@ async def test_top_bar_and_sidebar_summarise_the_state():
         await pilot.press("3")
         await pilot.pause()
         assert "Images" in str(app.query_one("#view-title").render())
+
+
+def test_since_and_cards():
+    now = datetime(2026, 12, 4, 13, 30, tzinfo=timezone.utc)
+    assert tui._since("2026-12-01T10:00:01.123Z", now) == "3d 3h"
+    assert tui._since("2026-12-04T11:00:00Z", now) == "2h 30m"
+    assert tui._since("0001-01-01T00:00:00Z", now) == "" and tui._since("garbage", now) == ""
+    assert Text.from_markup(tui.card([("A", "1"), ("Longer", "[b]2[/]")])).plain == "A       1\nLonger  2"

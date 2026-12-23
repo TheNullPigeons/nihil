@@ -15,15 +15,16 @@ import sys
 import webbrowser
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, List, Optional
 
 from rich.markup import escape
+from rich.text import Text
 from textual import on, work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.containers import Grid, Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen, Screen
 from textual.theme import Theme
 from textual.widgets import (
@@ -132,53 +133,75 @@ def _when(value: Optional[str]) -> str:
         return value
 
 
-def container_overview(manager, container, reveal: bool = False) -> str:
+def _since(value: Optional[str], now: Optional[datetime] = None) -> str:
+    """'3d 4h' since a Docker timestamp (UTC), or '' when unknown."""
+    if not value or value.startswith("0001-"):
+        return ""
+    try:
+        start = datetime.fromisoformat(value[:19]).replace(tzinfo=timezone.utc)
+    except ValueError:
+        return ""
+    seconds = int(((now or datetime.now(timezone.utc)) - start).total_seconds())
+    if seconds < 0:
+        return ""
+    days, hours, minutes = seconds // 86400, seconds % 86400 // 3600, seconds % 3600 // 60
+    return f"{days}d {hours}h" if days else f"{hours}h {minutes}m" if hours else f"{minutes}m"
+
+
+def overview_sections(manager, container, reveal: bool = False) -> List[tuple]:
+    """(title, [(label, value markup)]) cards of the container page."""
     attrs = container.attrs
     config, host, state = attrs.get("Config") or {}, attrs.get("HostConfig") or {}, attrs.get("State") or {}
     networks = (attrs.get("NetworkSettings") or {}).get("Networks") or {}
     ports = (attrs.get("NetworkSettings") or {}).get("Ports") or {}
     workspace = next((m.get("Source") for m in attrs.get("Mounts") or [] if m.get("Destination") == "/workspace"), None)
-    lines = [
-        f"[b]{escape(container.name)}[/]   {status_markup(container.status)}   [dim]{container.short_id}[/]",
-        "",
-        "[b cyan]Container[/]",
-        f"  Image        {escape(manager.short_image_name(config.get('Image', '?')))}",
-        f"  Hostname     {escape(config.get('Hostname') or '-')}",
-        f"  Created      {_when(attrs.get('Created'))}",
-        f"  Started      {_when(state.get('StartedAt'))}",
+    box = [
+        ("Image", f"[b]{escape(manager.short_image_name(config.get('Image', '?')))}[/]"),
+        ("Hostname", escape(config.get("Hostname") or "-")),
+        ("Created", _when(attrs.get("Created"))),
+        ("Started", _when(state.get("StartedAt"))),
     ]
     if container.status != "running":
-        lines.append(f"  Stopped      {_when(state.get('FinishedAt'))}  (exit {state.get('ExitCode', '?')})")
-    lines += [
-        f"  Systemd      {'yes' if config.get('Cmd') == ['systemd'] else 'no'}",
-        f"  Privileged   {'[red]yes[/]' if host.get('Privileged') else 'no'}",
-        f"  Capabilities {escape(', '.join(host.get('CapAdd') or [])) or '-'}",
-        f"  Devices      {escape(', '.join(d.get('PathOnHost', '?') for d in host.get('Devices') or [])) or '-'}",
-        f"  Workspace    {escape(workspace) if workspace else '-'}",
-        "",
-        "[b cyan]Network[/]",
-        f"  Mode         {_network(container)}",
+        box.append(("Stopped", f"{_when(state.get('FinishedAt'))}  [dim](exit {state.get('ExitCode', '?')})[/]"))
+    box += [
+        ("Systemd", "yes" if config.get("Cmd") == ["systemd"] else "no"),
+        ("Privileged", "[b #ef4444]yes[/]" if host.get("Privileged") else "no"),
+        ("Capabilities", escape(", ".join(host.get("CapAdd") or [])) or NONE),
+        ("Devices", escape(", ".join(d.get("PathOnHost", "?") for d in host.get("Devices") or [])) or NONE),
+        ("Workspace", escape(workspace) if workspace else NONE),
     ]
-    for name, net in networks.items():
-        if net.get("IPAddress"):
-            lines.append(f"  IP ({escape(name)})".ljust(15) + net["IPAddress"])
+    net = [("Mode", _network(container))]
+    net += [(f"IP {escape(name)}", net_info["IPAddress"]) for name, net_info in networks.items() if net_info.get("IPAddress")]
     for port, bindings in ports.items():
         for binding in bindings or []:
-            lines.append(f"  Port         {binding.get('HostIp') or '0.0.0.0'}:{binding.get('HostPort')} → {port}")
-    lines.append(f"  VPN          {vpn_label(container)}")
+            net.append(("Port", f"{binding.get('HostIp') or '0.0.0.0'}:{binding.get('HostPort')} → {port}"))
     if host.get("Sysctls"):
-        lines.append(f"  Sysctls      {escape(', '.join(f'{k}={v}' for k, v in host['Sysctls'].items()))}")
+        net.append(("Sysctls", escape(", ".join(f"{k}={v}" for k, v in host["Sysctls"].items()))))
+    vpn = vpn_label(container)
+    access = [("VPN", f"[#22d3ee]{vpn}[/] [dim](VPN tab)[/]" if vpn != "-" else NONE)]
     url = browser_ui_url(container)
     if url:
         password = load_password(container.name)
         if not password:
-            login = "root (password in nihil info)"
+            login = "root [dim](password in nihil info)[/]"
         elif reveal:
             login = f"root:{escape(password)}  [dim](p: hide)[/]"
         else:
             login = "root:••••••••  [dim](p: show, b: copy)[/]"  # screen shares and over-the-shoulder
-        lines += ["", "[b cyan]Browser UI[/]", f"  URL          {url}", f"  Login        {login}"]
-    return "\n".join(lines)
+        access += [("Browser UI", url), ("Login", login)]
+    else:
+        access.append(("Browser UI", NONE))
+    return [("Container", box), ("Network", net), ("Access", access)]
+
+
+def card(rows) -> str:
+    width = max(len(Text.from_markup(label).plain) for label, _ in rows) + 2
+    return "\n".join(f"[#64748b]{label.ljust(width)}[/]{value}" for label, value in rows)
+
+
+def container_overview(manager, container, reveal: bool = False) -> str:
+    """The cards as plain text (one block per card)."""
+    return "\n\n".join(f"{title}\n{card(rows)}" for title, rows in overview_sections(manager, container, reveal))
 
 
 def stats_numbers(raw: dict) -> Dict[str, float]:
@@ -469,14 +492,18 @@ class ContainerScreen(Screen):
 
     def compose(self) -> ComposeResult:
         yield Static(id="topbar")
+        yield Static(id="hero")
         with Horizontal(id="actions"):
             for key, label in (("e", "Shell"), ("s", "Start/Stop"), ("r", "Restart"), ("u", "Upgrade"),
-                               ("b", "Browser UI"), ("d", "Remove")):
-                yield Button(f"{label} ({key})", id=f"act-{key}", variant="error" if key == "d" else "default")
+                               ("b", "Browser UI"), (":", "Command"), ("d", "Remove")):
+                yield Button(f"{label} [dim]{key}[/]", id=f"act-{'colon' if key == ':' else key}", compact=True,
+                             variant="error" if key == "d" else "primary" if key == "e" else "default")
         with TabbedContent(id="pages"):
             with TabPane("Overview", id="overview"):
                 with VerticalScroll():
-                    yield Static(id="overview-text")
+                    with Grid(id="cards"):
+                        for title in ("Container", "Network", "Access"):
+                            yield Static(id=f"card-{title.lower()}", classes="card")
             with TabPane("Environment", id="environment"):
                 yield Checkbox("Show nihil internal variables", id="show-internal")
                 yield DataTable(id="env", cursor_type="row")
@@ -509,6 +536,7 @@ class ContainerScreen(Screen):
         self.query_one("#mounts-table", DataTable).add_columns("TYPE", "SOURCE", "DESTINATION", "MODE")
         self.query_one("#hosts-table", DataTable).add_columns("ADDRESS", "NAMES")
         self.show(self.container)
+        self.query_one("#pages", TabbedContent).query_one("Tabs").focus()  # arrows switch tabs; not on a button
         self.load_logs()
         self.set_interval(STATS_SECONDS, self.poll)
 
@@ -518,12 +546,29 @@ class ContainerScreen(Screen):
         if state == self._shown:
             return  # unchanged: keep scroll positions and cursors
         self._shown = state
-        self.query_one("#overview-text", Static).update(container_overview(self.app.manager, container, self.reveal))
+        for title, rows in overview_sections(self.app.manager, container, self.reveal):
+            widget = self.query_one(f"#card-{title.lower()}", Static)
+            widget.border_title = title
+            widget.update(card(rows))
+        self.query_one("#hero", Static).update(self._hero(container))
         self._fill_env()
         mounts = self.query_one("#mounts-table", DataTable)
         mounts.clear()
         for row in mount_rows(container):
             mounts.add_row(*row)
+
+    def _hero(self, container) -> str:
+        image = escape(self.app.manager.short_image_name(container.attrs.get("Config", {}).get("Image", "?")))
+        state = container.attrs.get("State") or {}
+        since = _since(state.get("StartedAt") if container.status == "running" else state.get("FinishedAt"))
+        when = f"  [dim]{'up' if container.status == 'running' else 'for'} {since}[/]" if since else ""
+        facts = [image, _network(container)]
+        if vpn_label(container) != "-":
+            facts.append(f"[#22d3ee]{vpn_label(container)}[/]")
+        if browser_ui_url(container):
+            facts.append("browser UI")
+        return (f"[b]{escape(container.name)}[/]   {status_markup(container.status)}{when}\n"
+                f"[#64748b]{'  ·  '.join(facts)}[/]")
 
     def action_toggle_password(self) -> None:
         self.reveal = not self.reveal
@@ -541,7 +586,7 @@ class ContainerScreen(Screen):
     def _button(self, event: Button.Pressed) -> None:
         button = event.button.id or ""
         if button.startswith("act-"):
-            self.app.run_container_action(self.app.CONTAINER_KEYS[button[4:]])
+            self.app.run_container_action(self.app.CONTAINER_KEYS[":" if button == "act-colon" else button[4:]])
         elif button.startswith("vpn-"):
             self.vpn_action(button[4:])
         elif button.startswith("hosts-"):
@@ -698,8 +743,12 @@ class NihilTUI(App):
     #dashboard { padding: 1 2; }
     #activity { height: 10; border-top: solid $accent; }
     #activity.hidden { display: none; }
-    #actions { height: auto; padding: 0 1; }
-    #actions Button { min-width: 12; margin-right: 1; }
+    #hero { height: auto; padding: 1 2 0 2; }
+    #actions { height: auto; padding: 1 2; }
+    #actions Button { margin-right: 2; }
+    #cards { grid-size: 2; grid-gutter: 1 2; height: auto; padding: 1 1; }
+    .card { height: auto; border: round $panel-lighten-2; border-title-color: $accent; border-title-style: bold;
+            padding: 0 1; }
     #graphs { margin-top: 1; }
     .dialog { width: 90; height: auto; max-height: 90%; border: round $accent; background: $surface; padding: 1 2; }
     .form Input, .form Select { margin-bottom: 1; }
