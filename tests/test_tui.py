@@ -376,7 +376,12 @@ async def test_run_background_streams_output_and_reports_the_exit_code(monkeypat
         monkeypatch.setattr(app, "notify", lambda msg, **kw: notes.append((msg, kw)))
         app.run_background(["stop", "box"])
         await _settle(pilot)
-        log = "\n".join(str(line.text) for line in app.query_one("#activity").lines)
+        # RichLog keeps writes made while it was hidden until its first layout: wait for them.
+        for _ in range(20):
+            log = "\n".join(str(line.text) for line in app.query_one("#activity").lines)
+            if "stopped" in log:
+                break
+            await pilot.pause(0.05)
         assert not app.query_one("#activity").has_class("hidden")
     argv, kwargs = calls[0]
     assert argv[-2:] == ["stop", "box"] and kwargs["stdin"] is tui.subprocess.DEVNULL
