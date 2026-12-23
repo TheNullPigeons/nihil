@@ -778,3 +778,55 @@ async def test_top_bar_shows_running_actions(monkeypatch):
         release.set()
         await _settle(pilot)
         assert "⟳" not in str(app.query_one("#topbar").render()) and app.tasks == []
+
+
+@aio
+async def test_tools_screen_lists_and_filters_the_manifest():
+    app = _app([_container("box")])
+    app.manager.get_tools_manifest.return_value = {
+        "core_tools": [{"name": "vim", "cmd": "vim", "description": "Text editor"}],
+        "mod_ad": [{"name": "netexec", "cmd": "nxc", "description": "Swiss army knife for [AD]"},
+                   {"name": "bloodhound.py", "description": "BloodHound ingestor"}],
+    }
+    async with app.run_test(size=(120, 40)) as pilot:
+        await _settle(pilot)
+        await pilot.press("3", "t")
+        await _settle(pilot)
+        assert isinstance(app.screen, tui.ToolsScreen)
+        table = app.screen.query_one("#tools-table")
+        assert table.row_count == 3 and plain([table.get_row_at(1)[3]]) == ["Swiss army knife for [AD]"]
+        await pilot.press("slash", "n", "x", "c")
+        await pilot.pause()
+        assert table.row_count == 1 and plain(table.get_row_at(0)[:3]) == ["netexec", "nxc", "ad"]
+        await pilot.press("escape")
+        await pilot.pause()
+        await pilot.press("escape")  # back to the images, then reopen: the manifest is cached
+        await pilot.press("t")
+        await _settle(pilot)
+    app.manager.get_tools_manifest.assert_called_once_with(IMAGES["full"])
+
+
+@aio
+async def test_tools_need_an_installed_image():
+    app = _app([_container("box")])
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await pilot.press("3", "down", "t")
+        await pilot.pause()
+        assert not isinstance(app.screen, tui.ToolsScreen)
+    app.manager.get_tools_manifest.assert_not_called()
+
+
+@aio
+async def test_list_keys_are_off_on_the_tools_page():
+    app = _app([_container("box")])
+    app.manager.get_tools_manifest.return_value = {"core_tools": [{"name": "vim"}]}
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await pilot.press("3", "t")
+        await _settle(pilot)
+        await pilot.press("i", "x", "s", "d", "2")
+        await pilot.pause()
+        assert isinstance(app.screen, tui.ToolsScreen)
+    app.run_background.assert_not_called()
+    app.run_cli.assert_not_called()

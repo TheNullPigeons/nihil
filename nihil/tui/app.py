@@ -474,7 +474,7 @@ HELP_SECTIONS = [  # (column, title, rows)
     (0, "Navigation", [("1 2 3", "dashboard / containers / images"), ("Enter", "open the container page"),
                        ("Esc", "back / clear filter, then marks"), ("Tab", "move focus"),
                        ("/", "filter the list"), ("Space", "mark / unmark a container")]),
-    (0, "Images", [("i", "install / update the variant"), ("x", "uninstall")]),
+    (0, "Images", [("i", "install / update the variant"), ("x", "uninstall"), ("t", "tools in the image")]),
     (0, "Everywhere", [("D", "doctor"), ("a", "show / hide activity"), ("R", "refresh, check image updates"),
                        ("?", "this help"), ("q", "quit")]),
     (1, "Containers", [("e", "shell (starts it if needed)"), ("s", "start / stop"), ("r", "restart"),
@@ -763,6 +763,62 @@ class ContainerScreen(Screen):
                         f"[#a78bfa]{bar_graph(mem)}[/]\n[dim]0-100 %[/]")
 
 
+class ToolsScreen(Screen):
+    """Tools shipped in an image (its tools.json manifest), filterable, like `nihil tools`."""
+    BINDINGS = [Binding("escape", "back", "Back"), Binding("slash", "focus_filter", "Filter")]
+
+    def __init__(self, ref: str) -> None:
+        super().__init__()
+        self.ref = ref
+        self.rows: List[List[str]] = []
+
+    def compose(self) -> ComposeResult:
+        yield Static(id="topbar")
+        yield Static("[dim]Reading the tools manifest from the image…[/]", id="tools-title", classes="view-title")
+        yield Input(placeholder="filter by name, command, category or description", id="tools-filter", compact=True)
+        yield DataTable(id="tools-table", cursor_type="row", zebra_stripes=True)
+        yield Footer()
+
+    def on_mount(self) -> None:
+        name = escape(self.app.manager.short_image_name(self.ref))
+        self.query_one("#topbar", Static).update(f"[b #22d3ee]◆ nihil[/] [dim]›[/] [b]{name}[/] [dim]› tools   Esc back[/]")
+        self.query_one("#tools-table", DataTable).add_columns("Tool", "Command", "Category", "Description")
+        self.query_one("#tools-table", DataTable).focus()
+        self.load()
+
+    @work(thread=True, exclusive=True, group="tools")
+    def load(self) -> None:
+        manifest = self.app.tools_cache.get(self.ref)
+        if manifest is None:
+            manifest = self.app.manager.get_tools_manifest(self.ref) or {}  # starts a throwaway container
+            self.app.tools_cache[self.ref] = manifest
+        self.rows = [[str(tool.get("name", "?")), str(tool.get("cmd") or "-"), category.removeprefix("mod_").replace("_", " "),
+                      str(tool.get("description", ""))]
+                     for category, tools in manifest.items() for tool in tools or []]
+        self.app.call_from_thread(self.show)
+
+    @on(Input.Changed, "#tools-filter")
+    def show(self) -> None:
+        needle = self.query_one("#tools-filter", Input).value.strip().lower()
+        rows = [row for row in self.rows if not needle or needle in " ".join(row).lower()]
+        table = self.query_one("#tools-table", DataTable)
+        table.clear()
+        for name, cmd, category, description in rows:
+            table.add_row(f"[b]{escape(name)}[/]", escape(cmd), f"[#22d3ee]{escape(category)}[/]", escape(description))
+        title = f"[b]Tools[/]  [dim]{len(rows)} of {len(self.rows)}[/]" if self.rows else "[#ef4444]No tools manifest in this image.[/]"
+        self.query_one("#tools-title", Static).update(title)
+
+    @on(Input.Submitted, "#tools-filter")
+    def _filter_done(self) -> None:
+        self.query_one("#tools-table", DataTable).focus()
+
+    def action_focus_filter(self) -> None:
+        self.query_one("#tools-filter", Input).focus()
+
+    def action_back(self) -> None:
+        self.app.pop_screen()
+
+
 # ----- main app ----------------------------------------------------------------
 
 class NihilTUI(App):
@@ -798,6 +854,8 @@ class NihilTUI(App):
     #actions Button { margin-right: 2; }
     #cards, #stat-cards { grid-size: 2; grid-gutter: 1 2; height: auto; padding: 1 1; }
     #stats-text { padding: 1 2 0 2; }
+    #tools-filter { margin: 0 2 1 2; background: $panel; }
+    #tools-table { margin: 0 1; }
     .tab-actions { height: auto; padding: 1 1 0 1; }
     .tab-actions Button { margin-right: 2; }
     .tab-actions Label { padding-left: 1; }
@@ -847,6 +905,7 @@ class NihilTUI(App):
         Binding("escape", "clear", "Clear", show=False),
         Binding("i", "install", "Install/Update"),
         Binding("x", "uninstall", "Uninstall"),
+        Binding("t", "tools", "Tools"),
         Binding("D", "doctor", "Doctor", show=False),
         Binding("a", "toggle_activity", "Activity", show=False),
         Binding("R", "refresh_all", "Refresh", show=False),
@@ -872,11 +931,12 @@ class NihilTUI(App):
         self.updates: Dict[str, Optional[bool]] = {}  # image tag -> update on the registry
         self.usage_stats: Dict[str, Dict[str, float]] = {}  # container name -> last stats sample
         self.tasks: List[str] = []  # background nihil commands still running
+        self.tools_cache: Dict[str, dict] = {}  # image ref -> tools.json
 
     VIEWS = {  # view -> (title, hints shown under it)
         "dashboard": ("Dashboard", "1 2 3 switch view · D doctor · a activity · ? all keys"),
         "containers": ("Containers", "Enter open · e shell · s start/stop · n new · Space mark · / filter · ? all keys"),
-        "images": ("Images", "i install / update · x uninstall · / filter · ? all keys"),
+        "images": ("Images", "t tools · i install / update · x uninstall · / filter · ? all keys"),
     }
 
     def compose(self) -> ComposeResult:
@@ -958,16 +1018,19 @@ class NihilTUI(App):
         # App bindings stay live under a dialog: a "s" typed there must not stop a container.
         if isinstance(self.screen, ModalScreen) and action in {b.action for b in self.BINDINGS}:
             return False
-        # Only show (and run) the keys that mean something where the user is.
+        # Only show (and run) the keys that mean something where the user is: list keys act on the
+        # hidden list too, so they must stay off on the tools page and the container page.
         on_page = isinstance(self.screen, ContainerScreen)
+        on_main = len(self.screen_stack) == 1
+        view = self._view()
         if action in self.CONTAINER_KEYS.values():
-            return on_page or self._view() == "containers"
-        if action in ("install", "uninstall"):
-            return not on_page and self._view() == "images"
+            return on_page or (on_main and view == "containers")
+        if action in ("install", "uninstall", "tools"):
+            return on_main and view == "images"
         if action == "mark":
-            return not on_page and self._view() == "containers"
-        if action == "filter":
-            return not on_page and self._view() != "dashboard"
+            return on_main and view == "containers"
+        if action in ("filter", "view"):
+            return on_main and (action == "view" or view != "dashboard")
         return True
 
     # ----- data ------------------------------------------------------------------
@@ -1420,6 +1483,15 @@ class NihilTUI(App):
             self.notify("Only nihil variants can be installed or updated from here.", severity="warning")
             return
         self.run_background(["install", variant])
+
+    def action_tools(self) -> None:
+        if self._view() != "images" or isinstance(self.screen, (ContainerScreen, ToolsScreen)):
+            return
+        ref, _variant = self.image_rows.get(self._selected("#images"), (None, None))
+        if ref is None:
+            self.notify("Install the image first (i) to list its tools.", severity="warning")
+            return
+        self.push_screen(ToolsScreen(ref))
 
     def action_uninstall(self) -> None:
         if self._view() != "images" or isinstance(self.screen, ContainerScreen):
