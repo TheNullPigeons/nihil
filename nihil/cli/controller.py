@@ -1081,7 +1081,7 @@ class NihilController:
                 print(self.formatter.error(f"Container '{container_name}' doesn't exist."), file=sys.stderr)
                 errors += 1
                 continue
-            workspace_path = self.manager.get_container_workspace_path(container) if wipe else None
+            workspace_path = self.manager.get_container_workspace_path(container)
             if container.status == "running":
                 print(self.formatter.info(f"Stopping container '{container_name}'..."))
                 # Removed right after: no point waiting long for a clean shutdown.
@@ -1092,6 +1092,12 @@ class NihilController:
             print(self.formatter.success(f"Container '{container_name}' removed successfully."))
             if wipe:
                 self._wipe_workspace(container_name, workspace_path, skip_confirm=args.force)
+            elif workspace_path and self._is_nihil_workspace(Path(workspace_path), container_name):
+                try:
+                    Path(workspace_path).rmdir()  # only succeeds on an empty directory: nothing to keep
+                    print(self.formatter.info(f"Empty workspace removed: {workspace_path}"))
+                except OSError:
+                    pass  # it holds files (or is already gone): kept, that is what --wipe is for
         return 1 if errors > 0 else 0
 
     def _orphan_workspaces(self) -> Dict[str, Path]:

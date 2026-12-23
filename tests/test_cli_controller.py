@@ -804,6 +804,7 @@ class _SelectorFixtures:
         controller.manager.is_container_image_current.return_value = False
         controller.manager.get_version_label.return_value = "1.2.0"
         controller.manager.get_container_source.return_value = "upstream"
+        controller.manager.get_container_workspace_path.return_value = None
         controller.formatter = mock_formatter
         return controller
 
@@ -885,6 +886,27 @@ def test_container_selector_space_toggles_and_enter_returns_names():
     # La sélection survit au filtre ; Escape vide la recherche.
     assert asyncio.run(search(["space", "/", "b", "e", "t", "enter", "space", "escape", "enter"])) == ["alpha", "beta"]
     assert asyncio.run(search(["/", "z", "z", "escape", "G", "enter"])) == ["gamma"]
+
+
+class TestRemoveDropsEmptyWorkspace(_SelectorFixtures):
+    """nihil remove without --wipe keeps the workspace, except an empty one nihil created itself."""
+
+    @pytest.mark.parametrize("location, filled, kept", [
+        ("nihil", False, False),  # ~/.nihil/workspaces/<name>, empty: removed
+        ("nihil", True, True),    # holds files: kept
+        ("user", False, True),    # --workspace / --workspace-here: never touched, even empty
+    ])
+    def test_only_an_empty_nihil_workspace_is_removed(self, mock_formatter, tmp_path, monkeypatch, location, filled, kept):
+        monkeypatch.setattr("nihil.cli.controller.NIHIL_HOME", tmp_path / ".nihil")
+        workspace = tmp_path / ".nihil" / "workspaces" / "box" if location == "nihil" else tmp_path / "Downloads"
+        workspace.mkdir(parents=True)
+        if filled:
+            (workspace / "loot.txt").write_text("x")
+        controller = self._controller(mock_formatter, [self._container("box")])
+        controller.manager.get_container_workspace_path.return_value = str(workspace)
+        with patch("nihil.cli.controller.browser_ui_clear_password"):
+            assert controller._cmd_remove(SimpleNamespace(names=["box"], force=False, wipe=False)) == 0
+        assert workspace.exists() is kept
 
 
 def test_container_selector_e_checks_the_empty_rows():
