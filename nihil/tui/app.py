@@ -68,9 +68,11 @@ def vpn_label(container) -> str:
 
 def browser_ui_url(container) -> Optional[str]:
     env = _env(container)
-    if env.get("NIHIL_BROWSER_UI") != "1" or not env.get("NIHIL_BROWSER_UI_PORT"):
+    port = env.get("NIHIL_BROWSER_UI_PORT", "")
+    # An image can set these variables itself: "1@evil.example" would send `b` (and the copied password) elsewhere.
+    if env.get("NIHIL_BROWSER_UI") != "1" or not port.isascii() or not port.isdigit() or not 0 < int(port) < 65536:
         return None
-    return f"http://127.0.0.1:{env['NIHIL_BROWSER_UI_PORT']}"
+    return f"http://127.0.0.1:{int(port)}"
 
 
 # Colours used in markup. Tables render Rich markup, which knows nothing of Textual's theme

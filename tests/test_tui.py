@@ -957,3 +957,10 @@ async def test_narrow_terminal_hides_the_sidebar_and_secondary_columns():
         await pilot.resize_terminal(150, 30)
         await pilot.pause()
         assert len(table.columns) == 9 and app.query_one("#sidebar-col").display
+
+
+@pytest.mark.parametrize("port, url", [("6980", "http://127.0.0.1:6980"), ("1@evil.example", None), ("0", None),
+                                       ("70000", None), ("６９８０", None), ("", None)])
+def test_browser_ui_url_only_trusts_a_real_port(port, url):
+    box = _container("box", env=["NIHIL_BROWSER_UI=1", f"NIHIL_BROWSER_UI_PORT={port}"])
+    assert tui.browser_ui_url(box) == url
