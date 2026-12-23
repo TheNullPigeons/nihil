@@ -753,3 +753,28 @@ async def test_empty_lists_say_what_to_do():
         await pilot.press("slash", "z", "z", "z")
         await pilot.pause()
         assert "Nothing matches" in str(empty.render())
+
+
+@aio
+async def test_top_bar_shows_running_actions(monkeypatch):
+    import threading
+    release = threading.Event()
+
+    class SlowProc:
+        def __init__(self, argv, **kwargs):
+            self.stdout = iter([])
+
+        def wait(self):
+            release.wait(5)
+            return 0
+
+    monkeypatch.setattr(tui.subprocess, "Popen", SlowProc)
+    app = NihilTUI(manager=_manager([_container("box")]))
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        app.run_background(["upgrade", "box", "--pull"])
+        await pilot.pause(0.3)
+        assert "⟳ upgrade box" in str(app.query_one("#topbar").render())
+        release.set()
+        await _settle(pilot)
+        assert "⟳" not in str(app.query_one("#topbar").render()) and app.tasks == []

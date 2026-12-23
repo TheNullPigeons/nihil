@@ -871,6 +871,7 @@ class NihilTUI(App):
         self._data = ([], [], {}, None, {})
         self.updates: Dict[str, Optional[bool]] = {}  # image tag -> update on the registry
         self.usage_stats: Dict[str, Dict[str, float]] = {}  # container name -> last stats sample
+        self.tasks: List[str] = []  # background nihil commands still running
 
     VIEWS = {  # view -> (title, hints shown under it)
         "dashboard": ("Dashboard", "1 2 3 switch view · D doctor · a activity · ? all keys"),
@@ -1103,6 +1104,9 @@ class NihilTUI(App):
                     f"  [dim]·  {len(images)} image{'s' * (len(images) != 1)}[/]")
         if self.marked:
             top += f"   [b #f59e0b]{len(self.marked)} marked[/]"
+        if self.tasks:
+            shown = ", ".join(escape(task) for task in self.tasks[:2]) + (f" +{len(self.tasks) - 2}" if len(self.tasks) > 2 else "")
+            top += f"   [b #f59e0b]⟳ {shown}[/]"
         self.query_one("#topbar", Static).update(top)
         counts = {"dashboard": "", "containers": f"{running}/{len(containers)}", "images": str(len(images))}
         icons = {"dashboard": "◈", "containers": "▣", "images": "◇"}
@@ -1242,6 +1246,8 @@ class NihilTUI(App):
         """Run `nihil <argv>` without a terminal; its output goes to the Activity panel."""
         log = self.query_one("#activity", RichLog)
         label = f"nihil {shlex.join(argv)}"
+        task = " ".join(argv[:2]) if argv[0] != "exec" else f"exec {argv[1]}"
+        self.call_from_thread(self._track_task, task, True)
         self.call_from_thread(self._activity_visible, True)
         self.call_from_thread(log.write, f"[b cyan]$ {escape(label)}[/]")
         env = {**os.environ, "NO_COLOR": "1", "TERM": "dumb", "COLUMNS": "120"}
@@ -1259,7 +1265,15 @@ class NihilTUI(App):
             self.call_from_thread(self.notify, f"✓ {escape(label)}")
         else:
             self.call_from_thread(self.notify, f"✗ {escape(label)} (exit {code}), see Activity", severity="error")
+        self.call_from_thread(self._track_task, task, False)
         self.call_from_thread(self.action_refresh)
+
+    def _track_task(self, task: str, running: bool) -> None:
+        if running:
+            self.tasks.append(task)
+        elif task in self.tasks:
+            self.tasks.remove(task)
+        self._chrome()
 
     def run_container_action(self, action: str) -> None:
         getattr(self, f"action_{action}")()
