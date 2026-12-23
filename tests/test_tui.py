@@ -884,3 +884,36 @@ async def test_workspace_opens_in_the_file_manager(monkeypatch, tmp_path):
 
 def test_elapsed():
     assert [tui._elapsed(s) for s in (0, 59.9, 60, 125)] == ["0s", "59s", "1m00s", "2m05s"]
+
+
+@aio
+async def test_new_container_from_a_preset(monkeypatch):
+    monkeypatch.setattr(tui.config_presets, "list_presets", lambda: ["htb", "client"])
+    monkeypatch.setattr(tui.config_presets, "load_preset_options",
+                        lambda name: {"browser_ui": True, "network": "host", "vpn": None, "env": ["[x]=1"]})
+    app = _app([])
+    async with app.run_test(size=(120, 50)) as pilot:
+        await _settle(pilot)
+        await pilot.press("n")
+        await pilot.pause()
+        form = app.screen
+        form.query_one("#preset").value = "htb"
+        await pilot.pause()
+        assert plain([str(form.query_one("#preset-summary").render())]) == ["browser_ui=on  network=host  env=['[x]=1']"]
+        form.query_one("#name").value = "box"
+        form.query_one("#shell").value = False
+        form.query_one("#name").focus()
+        await pilot.press("enter")
+        await pilot.pause()
+    app.run_background.assert_called_once_with(["start", "box", "--preset", "htb", "--no-shell"])
+
+
+@aio
+async def test_new_container_without_presets(monkeypatch):
+    monkeypatch.setattr(tui.config_presets, "list_presets", lambda: [])
+    app = _app([])
+    async with app.run_test(size=(120, 50)) as pilot:
+        await _settle(pilot)
+        await pilot.press("n")
+        await pilot.pause()
+        assert app.screen.query_one("#preset").disabled

@@ -36,6 +36,7 @@ from textual.widgets import (
 
 from nihil import __version__
 from nihil.cli import controller as cli
+from nihil.features import config_presets
 from nihil.features.browser_ui import load_password
 from nihil.features.images import VARIANTS
 from nihil.manager.manager import is_wireguard_config
@@ -337,7 +338,13 @@ class NewContainerScreen(ModalScreen[Optional[List[str]]]):
 
     def compose(self) -> ComposeResult:
         with VerticalScroll(classes="dialog form"):
-            yield Label("[b]New container[/]  [dim]empty fields use your nihil config[/]", classes="dialog-title")
+            yield Label("[b]New container[/]  [dim]empty fields use your nihil config, or the preset[/]",
+                        classes="dialog-title")
+            presets = config_presets.list_presets()
+            yield Label("Preset [dim](saved with nihil config preset)[/]")
+            yield Select([(name, name) for name in presets], prompt="none" if presets else "no preset saved",
+                         id="preset", compact=True, disabled=not presets)
+            yield Static("", id="preset-summary")
             with Grid(classes="fields"):
                 with Vertical():
                     yield Label("Name")
@@ -370,7 +377,7 @@ class NewContainerScreen(ModalScreen[Optional[List[str]]]):
         if not name or name.startswith("-"):
             raise ValueError("A container name is required.")
         argv = ["start", name]
-        for select_id, flag in (("#image", "--image"), ("#network", "--network")):
+        for select_id, flag in (("#preset", "--preset"), ("#image", "--image"), ("#network", "--network")):
             value = self.query_one(select_id, Select).value
             if isinstance(value, str):
                 argv += [flag, value]
@@ -391,6 +398,19 @@ class NewContainerScreen(ModalScreen[Optional[List[str]]]):
         except (ValueError, SystemExit):
             raise ValueError("Invalid extra options (see nihil start --help).")
         return argv
+
+    @on(Select.Changed, "#preset")
+    def _show_preset(self, event: Select.Changed) -> None:
+        summary = ""
+        if isinstance(event.value, str):
+            try:
+                options = config_presets.load_preset_options(event.value)
+                summary = "  ".join(f"{key}={'on' if value is True else value}" for key, value in options.items()
+                                    if value not in (None, False, [], "")) or "the preset's config, no container option"
+                summary = f"[dim]{escape(summary)}[/]"
+            except (OSError, ValueError) as exc:
+                summary = f"[#ef4444]{escape(str(exc))}[/]"
+        self.query_one("#preset-summary", Static).update(summary)
 
     @on(Input.Submitted)
     @on(Button.Pressed, "#create")
