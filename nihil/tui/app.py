@@ -22,7 +22,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from rich.markup import escape
+from rich.markup import escape as markup_escape
 from rich.text import Text
 from textual import events, on, work
 from textual.app import App, ComposeResult
@@ -50,6 +50,19 @@ HISTORY = 90  # stats samples kept for the graphs (3 min at STATS_SECONDS)
 LOG_LINES = 5000
 NIHIL_CMD = [sys.executable, "-c", "from nihil.cli.controller import main; raise SystemExit(main())"]
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+# Every other control character, ESC and C1 included: Textual writes text as is to the terminal, so a
+# container's logs, hostname or command output could otherwise set the host clipboard (OSC 52) or title.
+CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+def clean(text: str) -> str:
+    """Container-supplied text, safe to show: colours dropped, control characters removed."""
+    return CONTROL.sub("", ANSI.sub("", str(text)))
+
+
+def escape(text: str) -> str:
+    """Markup-escape container data, without control characters (every caller shows untrusted text)."""
+    return markup_escape(clean(text))
 
 
 # ----- pure helpers (tested without Docker) ------------------------------------
@@ -796,7 +809,7 @@ class ContainerScreen(Screen):
         except Exception as exc:
             text = f"Could not read logs: {exc}\n"
         if text:
-            self.app.call_from_thread(self._add_logs, ANSI.sub("", text.rstrip("\n")).splitlines())
+            self.app.call_from_thread(self._add_logs, clean(text.rstrip("\n").replace("\r\n", "\n")).splitlines())
 
     def _log_line(self, line: str, needle: str) -> Optional[Text]:
         if needle and needle not in line.lower():
@@ -1425,7 +1438,7 @@ class NihilTUI(App):
             proc = subprocess.Popen(NIHIL_CMD + argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                     stderr=subprocess.STDOUT, text=True, errors="replace", env=env)
             for line in proc.stdout:
-                self.call_from_thread(log.write, escape(ANSI.sub("", line.rstrip("\n"))))
+                self.call_from_thread(log.write, escape(line.rstrip("\n")))
             code = proc.wait()
         except OSError as exc:
             self.call_from_thread(log.write, f"[red]{escape(str(exc))}[/]")

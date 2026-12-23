@@ -964,3 +964,22 @@ async def test_narrow_terminal_hides_the_sidebar_and_secondary_columns():
 def test_browser_ui_url_only_trusts_a_real_port(port, url):
     box = _container("box", env=["NIHIL_BROWSER_UI=1", f"NIHIL_BROWSER_UI_PORT={port}"])
     assert tui.browser_ui_url(box) == url
+
+
+def test_container_text_cannot_reach_the_terminal_as_escape_sequences():
+    nasty = "a\x1b]52;c;cm0gLXJmIH4=\x07b\x1b]0;pwned\x07\x1b[31mc\x9b2Jd\x00\x7f\te\n"
+    assert tui.clean(nasty) == "a]52;c;cm0gLXJmIH4=b]0;pwnedc2Jd\te\n"
+    assert "\x1b" not in tui.escape(nasty) and "\\[" in tui.escape("[b]x")
+
+
+@aio
+async def test_logs_and_activity_drop_control_characters(monkeypatch):
+    box = _container("box")
+    box.logs.return_value = b"ok\x1b]52;c;aGk=\x07\r\nnext\n"
+    app = _app([box])
+    async with app.run_test(size=(120, 40)) as pilot:
+        await _settle(pilot)
+        await pilot.press("enter")
+        await _settle(pilot)
+        page = app.screen
+        assert list(page.log_lines) == ["ok]52;c;aGk=", "next"]
