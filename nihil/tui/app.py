@@ -25,8 +25,9 @@ from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen, Screen
+from textual.theme import Theme
 from textual.widgets import (
-    Button, Checkbox, ContentSwitcher, DataTable, Footer, Header, Input, Label, ListItem, ListView,
+    Button, Checkbox, ContentSwitcher, DataTable, Footer, Input, Label, ListItem, ListView,
     RichLog, Select, Static, TabbedContent, TabPane,
 )
 
@@ -65,9 +66,21 @@ def browser_ui_url(container) -> Optional[str]:
     return f"http://127.0.0.1:{env['NIHIL_BROWSER_UI_PORT']}"
 
 
+# Colours of TheNullPigeons site: near-black blue background, blue primary, cyan accent.
+NIHIL_THEME = Theme(
+    name="nihil", primary="#2563eb", secondary="#22d3ee", accent="#22d3ee", foreground="#e2e8f0",
+    background="#070b16", surface="#0d1424", panel="#121c33", success="#22c55e", warning="#f59e0b",
+    error="#ef4444", dark=True,
+)
+NONE = "[dim]—[/]"
+
+
 def status_markup(status: str) -> str:
-    color = "green" if status == "running" else "red" if status == "exited" else "yellow"
-    return f"[{color}]{status}[/]"
+    if status == "running":
+        return "[b #22c55e]● running[/]"
+    if status in ("exited", "dead", "created"):
+        return f"[#64748b]○ {status}[/]"
+    return f"[#f59e0b]◐ {status}[/]"
 
 
 def _network(container) -> str:
@@ -77,13 +90,14 @@ def _network(container) -> str:
 
 def container_row(manager, container) -> List[str]:
     url = browser_ui_url(container)
+    vpn = vpn_label(container)
     return [
-        escape(container.name),
+        f"[b]{escape(container.name)}[/]",
         status_markup(container.status),
         escape(manager.short_image_name(container.attrs.get("Config", {}).get("Image", "?"))),
         _network(container),
-        vpn_label(container),
-        url.rsplit(":", 1)[1] if url else "-",
+        f"[#22d3ee]{vpn}[/]" if vpn != "-" else NONE,
+        f":{url.rsplit(':', 1)[1]}" if url else NONE,
     ]
 
 
@@ -454,7 +468,7 @@ class ContainerScreen(Screen):
         self.history = {"cpu": deque(maxlen=HISTORY), "mem_pct": deque(maxlen=HISTORY)}
 
     def compose(self) -> ComposeResult:
-        yield Header()
+        yield Static(id="topbar")
         with Horizontal(id="actions"):
             for key, label in (("e", "Shell"), ("s", "Start/Stop"), ("r", "Restart"), ("u", "Upgrade"),
                                ("b", "Browser UI"), ("d", "Remove")):
@@ -489,7 +503,8 @@ class ContainerScreen(Screen):
         yield Footer()
 
     def on_mount(self) -> None:
-        self.title = f"nht · {self.container.name}"
+        self.query_one("#topbar", Static).update(
+            f"[b #22d3ee]◆ nihil[/] [dim]›[/] [b]{escape(self.container.name)}[/]   [dim]Esc back[/]")
         self.query_one("#env", DataTable).add_columns("KEY", "VALUE", "SET BY")
         self.query_one("#mounts-table", DataTable).add_columns("TYPE", "SOURCE", "DESTINATION", "MODE")
         self.query_one("#hosts-table", DataTable).add_columns("ADDRESS", "NAMES")
@@ -662,11 +677,22 @@ class ContainerScreen(Screen):
 
 class NihilTUI(App):
     TITLE = "nht"
-    SUB_TITLE = f"nihil {__version__}"
+    ENABLE_COMMAND_PALETTE = False
     CSS = """
+    #topbar { height: 1; padding: 0 1; background: $panel; }
     #body { height: 1fr; }
-    #sidebar { width: 20; border-right: solid $accent; }
+    #sidebar-col { width: 26; background: $surface; border-right: tall $panel; }
+    #sidebar { height: auto; background: $surface; padding-top: 1; }
+    #sidebar > ListItem { padding: 0 1; height: 1; background: $surface; }
+    #sidebar > ListItem.-highlight { background: $primary 40%; }
+    #sidebar-help { dock: bottom; height: auto; padding: 1 2; color: $text-muted; }
     #main-col, #main { width: 1fr; }
+    .view-title { height: 1; padding: 0 1; margin-top: 1; }
+    .view-hints { height: 1; padding: 0 1; margin-bottom: 1; color: $text-muted; }
+    DataTable { background: $background; }
+    #main > DataTable { margin: 0 1; }
+    DataTable > .datatable--header { background: $background; color: $text-muted; text-style: bold; }
+    DataTable > .datatable--even-row { background: $surface 60%; }
     #filter { margin: 0 1; }
     #filter.hidden { display: none; }
     #dashboard { padding: 1 2; }
@@ -691,10 +717,10 @@ class NihilTUI(App):
         Binding("3", "view('images')", "Images", show=False),
         Binding("e", "shell", "Shell"),
         Binding("s", "start_stop", "Start/Stop"),
-        Binding("r", "restart", "Restart"),
-        Binding("u", "upgrade", "Upgrade"),
+        Binding("r", "restart", "Restart", show=False),
+        Binding("u", "upgrade", "Upgrade", show=False),
         Binding("U", "upgrade_pull", "Upgrade+pull", show=False),
-        Binding("d", "remove", "Remove"),
+        Binding("d", "remove", "Remove", show=False),
         Binding("w", "remove_wipe", "Remove+wipe", show=False),
         Binding("b", "browser", "Browser UI", show=False),
         Binding("colon", "command", "Command", show=False),
@@ -705,7 +731,7 @@ class NihilTUI(App):
         Binding("i", "install", "Install/Update"),
         Binding("x", "uninstall", "Uninstall"),
         Binding("D", "doctor", "Doctor", show=False),
-        Binding("a", "toggle_activity", "Activity"),
+        Binding("a", "toggle_activity", "Activity", show=False),
         Binding("R", "refresh_all", "Refresh", show=False),
         Binding("question_mark", "help", "Help"),
         Binding("q", "quit", "Quit"),
@@ -729,30 +755,43 @@ class NihilTUI(App):
         self.updates: Dict[str, Optional[bool]] = {}  # image tag -> update on the registry
         self.usage_stats: Dict[str, Dict[str, float]] = {}  # container name -> last stats sample
 
+    VIEWS = {  # view -> (title, hints shown under it)
+        "dashboard": ("Dashboard", "1 2 3 switch view · D doctor · a activity · ? all keys"),
+        "containers": ("Containers", "Enter open · e shell · s start/stop · n new · Space mark · / filter · ? all keys"),
+        "images": ("Images", "i install / update · x uninstall · / filter · ? all keys"),
+    }
+
     def compose(self) -> ComposeResult:
-        yield Header()
+        yield Static(id="topbar")
         with Horizontal(id="body"):
-            yield ListView(
-                ListItem(Label(" Dashboard"), id="nav-dashboard"),
-                ListItem(Label(" Containers"), id="nav-containers"),
-                ListItem(Label(" Images"), id="nav-images"),
-                id="sidebar",
-            )
+            with Vertical(id="sidebar-col"):
+                yield ListView(
+                    ListItem(Label(id="nav-label-dashboard"), id="nav-dashboard"),
+                    ListItem(Label(id="nav-label-containers"), id="nav-containers"),
+                    ListItem(Label(id="nav-label-images"), id="nav-images"),
+                    id="sidebar",
+                )
+                yield Static("? help  ·  q quit\na activity", id="sidebar-help")
             with Vertical(id="main-col"):
+                yield Static(id="view-title", classes="view-title")
+                yield Static(id="view-hints", classes="view-hints")
                 yield Input(placeholder="filter by name or image (Enter: back to the list, Esc: clear)",
                             id="filter", classes="hidden")
                 with ContentSwitcher(initial="containers", id="main"):
                     with VerticalScroll(id="dashboard"):
                         yield Static("Loading...", id="dashboard-text")
-                    yield DataTable(id="containers", cursor_type="row")
-                    yield DataTable(id="images", cursor_type="row")
+                    yield DataTable(id="containers", cursor_type="row", zebra_stripes=True)
+                    yield DataTable(id="images", cursor_type="row", zebra_stripes=True)
         yield RichLog(id="activity", highlight=False, markup=True, wrap=True, max_lines=2000, classes="hidden")
         yield Footer()
 
     def on_mount(self) -> None:
+        self.register_theme(NIHIL_THEME)
+        self.theme = "nihil"
         self.query_one("#containers", DataTable).add_columns(
-            "NAME", "STATUS", "IMAGE", "NETWORK", "VPN", "BROWSER UI", "CPU", "MEMORY", "UPDATE")
-        self.query_one("#images", DataTable).add_columns("IMAGE", "VARIANT", "STATUS", "SIZE", "USED BY", "UPDATE")
+            "Name", "Status", "Image", "Network", "VPN", "Browser UI", "CPU", "Memory", "Update")
+        self.query_one("#images", DataTable).add_columns("Image", "Variant", "Status", "Size", "Used by", "Update")
+        self._chrome()
         self.query_one("#activity", RichLog).write("[dim]Activity: output of the actions run from nht.[/]")
         self.query_one("#sidebar", ListView).index = 1
         self.query_one("#containers", DataTable).focus()
@@ -770,12 +809,14 @@ class NihilTUI(App):
         self.query_one("#main", ContentSwitcher).current = view
         self.query_one(f"#{view}").focus()
         self.refresh_bindings()
+        self._chrome()
 
     @on(ListView.Highlighted, "#sidebar")
     def _nav(self, event: ListView.Highlighted) -> None:
         if event.item is not None and event.item.id:
             self.query_one("#main", ContentSwitcher).current = event.item.id.removeprefix("nav-")
             self.refresh_bindings()
+            self._chrome()
 
     def _view(self) -> str:
         return self.query_one("#main", ContentSwitcher).current or "containers"
@@ -839,12 +880,12 @@ class NihilTUI(App):
         for container in containers:
             row = container_row(self.manager, container)
             stats = self.usage_stats.get(container.name) if container.status == "running" else None
-            row += [f"{stats['cpu']:.1f} %" if stats else "-", _size(stats["used"]) if stats else "-",
+            row += [self._cpu_cell(stats["cpu"]) if stats else NONE, _size(stats["used"]) if stats else NONE,
                     self._update_cell(container, current.get(container.name))]
             if needle and needle not in f"{container.name} {row[2]}".lower():
                 continue
             if container.name in self.marked:
-                row[0] = f"[b yellow]● {row[0]}[/]"
+                row[0] = f"[b #f59e0b]✔ {escape(container.name)}[/]"
             rows.append((container.name, row))
         self._fill(self.query_one("#containers", DataTable), rows)
 
@@ -855,26 +896,31 @@ class NihilTUI(App):
             ref = image.tags[0] if image.tags else image.id
             self.image_rows[ref] = (ref, variant)
             update = self.updates.get(ref, "unchecked") if variant else "untracked"
-            rows.append((ref, [escape(self._image_name(image)), variant or "-", "[green]installed[/]",
-                               _size(image.attrs.get("Size", 0)), escape(", ".join(usage.get(image.id, []))) or "-",
-                               {True: "[yellow]available (i)[/]", False: "[green]up to date[/]", None: "[dim]?[/]",
-                                "untracked": "-"}.get(update, "[dim]...[/]")]))
+            rows.append((ref, [f"[b]{escape(self._image_name(image))}[/]", variant or NONE, "[#22c55e]● installed[/]",
+                               _size(image.attrs.get("Size", 0)), escape(", ".join(usage.get(image.id, []))) or NONE,
+                               {True: "[#f59e0b]⬆ available (i)[/]", False: "[#22c55e]✓ up to date[/]", None: "[dim]?[/]",
+                                "untracked": NONE}.get(update, "[dim]checking…[/]")]))
         for variant in VARIANTS:
             if variant not in installed:
                 self.image_rows[variant] = (None, variant)
-                rows.append((variant, [escape(self.manager.short_image_name(self.manager.AVAILABLE_IMAGES[variant])),
-                                       variant, "[dim]not installed[/]", "-", "-", "-"]))
+                rows.append((variant, [f"[dim]{escape(self.manager.short_image_name(self.manager.AVAILABLE_IMAGES[variant]))}[/]",
+                                       f"[dim]{variant}[/]", "[#64748b]○ not installed[/]", NONE, NONE, NONE]))
         if needle:
             rows = [(key, row) for key, row in rows if needle in f"{row[0]} {row[1]}".lower()]
         self._fill(self.query_one("#images", DataTable), rows)
         self._update_title()
 
+    @staticmethod
+    def _cpu_cell(cpu: float) -> str:
+        color = "#ef4444" if cpu >= 80 else "#f59e0b" if cpu >= 40 else "#e2e8f0"
+        return f"[{color}]{cpu:5.1f} %[/]"
+
     def _update_cell(self, container, image_current: Optional[bool]) -> str:
         if image_current is False:
-            return "[yellow]upgrade (u)[/]"  # the local image is newer than the container's
+            return "[#f59e0b]⬆ upgrade (u)[/]"  # the local image is newer than the container's
         if self.updates.get(container.attrs.get("Config", {}).get("Image")):
-            return "[yellow]new image (U)[/]"  # the registry has a newer image
-        return "-"
+            return "[#f59e0b]⬆ new image (U)[/]"  # the registry has a newer image
+        return "[#22c55e]✓[/]"
 
     @work(thread=True, exclusive=True, group="updates")
     def check_updates(self) -> None:
@@ -906,6 +952,28 @@ class NihilTUI(App):
     def _update_title(self) -> None:
         marks = f" · {len(self.marked)} marked" if self.marked else ""
         self.sub_title = f"nihil {__version__}{marks}"
+        self._chrome()
+
+    def _chrome(self) -> None:
+        """Top bar, sidebar counters and the title of the current view."""
+        containers, images = self._data[0], self._data[1]
+        running = sum(c.status == "running" for c in containers)
+        top = f"[b #22d3ee]◆ nihil[/] [dim]nht {__version__}[/]"
+        if containers or images:
+            top += (f"   [#22c55e]● {running} running[/]  [#64748b]○ {len(containers) - running} stopped[/]"
+                    f"  [dim]·  {len(images)} image{'s' * (len(images) != 1)}[/]")
+        if self.marked:
+            top += f"   [b #f59e0b]{len(self.marked)} marked[/]"
+        self.query_one("#topbar", Static).update(top)
+        counts = {"dashboard": "", "containers": f"{running}/{len(containers)}", "images": str(len(images))}
+        icons = {"dashboard": "◈", "containers": "▣", "images": "◇"}
+        for view, (title, _hints) in self.VIEWS.items():
+            self.query_one(f"#nav-label-{view}", Label).update(f"{icons[view]} {title:<13}[dim]{counts[view]:>5}[/]")
+        title, hints = self.VIEWS[self._view()]
+        needle = self.query_one("#filter", Input).value.strip()
+        extra = f"   [#f59e0b]filter: {escape(needle)}[/]" if needle else ""
+        self.query_one("#view-title", Static).update(f"[b]{title}[/]{extra}")
+        self.query_one("#view-hints", Static).update(hints)
 
     # ----- filter and marks -----------------------------------------------------------
 

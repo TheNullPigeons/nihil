@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
+from rich.text import Text
 
 from nihil.manager.manager import NihilManager
 from nihil.tui import app as tui
@@ -18,6 +19,11 @@ def aio(test):
     def wrapper(*args, **kwargs):
         return asyncio.run(test(*args, **kwargs))
     return wrapper
+
+
+def plain(cells):
+    """What the user reads in table cells, without the styling markup."""
+    return [Text.from_markup(cell).plain for cell in cells]
 
 
 IMAGES = {v: f"ghcr.io/thenullpigeons/{v}:dev" for v in ("full", "ad", "web", "defender", "mobile")}
@@ -63,7 +69,7 @@ def test_overview_env_and_mounts(monkeypatch):
                                  "NIHIL_BROWSER_UI_PORT=6950", "API_TOKEN=tok", "TARGET=10.0.0.5"])
     manager = _manager([box])
 
-    assert container_row(manager, box)[2:] == ["full:dev", "bridge", "WireGuard", "6950"]
+    assert plain(container_row(manager, box)) == ["box", "● running", "full:dev", "bridge", "WireGuard", ":6950"]
     overview = container_overview(manager, box)
     for expected in ("2026-12-01 10:00:01", "NET_ADMIN", "/dev/net/tun", "172.17.0.2", "127.0.0.1:6950 → 6950/tcp",
                      "WireGuard", "/home/u/.nihil/workspaces/box"):
@@ -259,7 +265,7 @@ async def test_images_view_installs_and_uninstalls():
         await pilot.press("3")
         await pilot.pause()
         table = app.query_one("#images")
-        assert [table.get_row_at(i)[2] for i in range(2)] == ["[green]installed[/]", "[dim]not installed[/]"]
+        assert plain(table.get_row_at(i)[2] for i in range(2)) == ["● installed", "○ not installed"]
         await pilot.press("x")  # full: installed
         await pilot.press("down", "i")  # ad: not installed
         await pilot.press("s")  # container keys do nothing outside the containers view
@@ -489,7 +495,7 @@ async def test_filter_narrows_the_lists_and_esc_clears_it():
         await pilot.press("slash", "e", "t", "a")  # typed in the filter: must not run Shell (e)
         await pilot.pause()
         table = app.query_one("#containers")
-        assert [table.get_row_at(i)[0] for i in range(table.row_count)] == ["beta"]
+        assert plain(table.get_row_at(i)[0] for i in range(table.row_count)) == ["beta"]
         await pilot.press("enter", "s")  # back on the list, s acts on the filtered row
         await pilot.pause()
         app.run_background.assert_called_once_with(["stop", "beta"])
@@ -546,13 +552,13 @@ async def test_list_shows_usage_and_update_state():
         app.poll_usage()
         await _settle(pilot)
         table = app.query_one("#containers")
-        rows = {table.get_row_at(i)[0]: table.get_row_at(i)[6:] for i in range(table.row_count)}
+        rows = {plain([table.get_row_at(i)[0]])[0]: plain(table.get_row_at(i)[6:]) for i in range(table.row_count)}
         images = app.query_one("#images")
-        image_update = images.get_row_at(0)[5]
-    assert rows["old"] == ["25.0 %", "300.0 MB", "[yellow]upgrade (u)[/]"]
-    assert rows["fresh"] == ["5.0 %", "50.0 MB", "[yellow]new image (U)[/]"]
-    assert rows["stopped"][:2] == ["-", "-"]
-    assert image_update == "[yellow]available (i)[/]"
+        image_update = plain([images.get_row_at(0)[5]])[0]
+    assert rows["old"] == [" 25.0 %", "300.0 MB", "⬆ upgrade (u)"]
+    assert rows["fresh"] == ["  5.0 %", "50.0 MB", "⬆ new image (U)"]
+    assert rows["stopped"][:2] == ["—", "—"]
+    assert image_update == "⬆ available (i)"
     stopped.stats.assert_not_called()
 
 
@@ -698,3 +704,19 @@ async def test_container_data_and_typed_commands_are_never_read_as_markup(monkey
         await _settle(pilot)
         await pilot.pause(0.2)
         assert app.is_running
+
+
+@aio
+async def test_top_bar_and_sidebar_summarise_the_state():
+    app = _app([_container("a"), _container("b", "exited")])
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        top = str(app.query_one("#topbar").render())
+        assert "1 running" in top and "1 stopped" in top and "1 image" in top
+        assert "1/2" in str(app.query_one("#nav-label-containers").render())
+        await pilot.press("space")
+        await pilot.pause()
+        assert "1 marked" in str(app.query_one("#topbar").render())
+        await pilot.press("3")
+        await pilot.pause()
+        assert "Images" in str(app.query_one("#view-title").render())
