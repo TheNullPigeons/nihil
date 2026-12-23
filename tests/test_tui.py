@@ -855,3 +855,22 @@ async def test_logs_can_be_filtered_while_they_follow():
         page.query_one("#log-filter").value = ""
         await pilot.pause()
         assert len(log.lines) == 5
+
+
+@aio
+async def test_workspace_opens_in_the_file_manager(monkeypatch, tmp_path):
+    workspace = tmp_path / "acme; rm -rf ~"
+    workspace.mkdir()
+    box = _container("box")
+    box.attrs["Mounts"][0]["Source"] = str(workspace)
+    gone = _container("gone")
+    started = []
+    monkeypatch.setattr(tui.shutil, "which", lambda name: "/usr/bin/xdg-open" if name == "xdg-open" else None)
+    monkeypatch.setattr(tui.subprocess, "Popen", lambda argv, **kw: started.append((argv, kw)))
+    app = _app([box, gone])
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await pilot.press("o", "down", "o")  # gone: its /home/u/... folder does not exist here
+        await pilot.pause()
+    assert started == [(["/usr/bin/xdg-open", str(workspace)], started[0][1])]
+    assert "shell" not in started[0][1]

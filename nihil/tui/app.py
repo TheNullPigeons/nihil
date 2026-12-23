@@ -8,6 +8,7 @@ new container that opens a shell, uninstall).
 
 import ipaddress
 import os
+import shutil
 import re
 import shlex
 import subprocess
@@ -119,6 +120,10 @@ def env_rows(container, include_internal: bool = False) -> List[List[str]]:
     return rows
 
 
+def workspace_path(container) -> Optional[str]:
+    return next((m.get("Source") for m in container.attrs.get("Mounts") or [] if m.get("Destination") == "/workspace"), None)
+
+
 def mount_rows(container) -> List[List[str]]:
     return [[m.get("Type", "?"), escape(m.get("Source") or m.get("Name") or "-"), escape(m.get("Destination", "?")),
              "rw" if m.get("RW", True) else "ro"]
@@ -155,7 +160,7 @@ def overview_sections(manager, container, reveal: bool = False) -> List[tuple]:
     config, host, state = attrs.get("Config") or {}, attrs.get("HostConfig") or {}, attrs.get("State") or {}
     networks = (attrs.get("NetworkSettings") or {}).get("Networks") or {}
     ports = (attrs.get("NetworkSettings") or {}).get("Ports") or {}
-    workspace = next((m.get("Source") for m in attrs.get("Mounts") or [] if m.get("Destination") == "/workspace"), None)
+    workspace = workspace_path(container)
     box = [
         ("Image", f"[b]{escape(manager.short_image_name(config.get('Image', '?')))}[/]"),
         ("Hostname", escape(config.get("Hostname") or "-")),
@@ -482,7 +487,8 @@ HELP_SECTIONS = [  # (column, title, rows)
                        ("u", "upgrade from the local image"), ("U", "upgrade, pull the image first"),
                        ("d", "remove, keeps the workspace"), ("w", "remove and wipe the workspace"),
                        ("n", "new container"), (":", "run one command"),
-                       ("b", "browser UI, copies the password"), ("p", "show the password (page)")]),
+                       ("b", "browser UI, copies the password"), ("p", "show the password (page)"),
+                       ("o", "open the workspace folder")]),
     (1, "Good to know", [("Space", "marked: s r u U d w act on all"), ("u", "Update: local image is newer"),
                          ("U  i", "Update: registry has a newer one"), ("e n x", "run in your terminal, then back")]),
 ]
@@ -526,7 +532,7 @@ class ContainerScreen(Screen):
         yield Static(id="hero")
         with Horizontal(id="actions"):
             for key, label in (("e", "Shell"), ("s", "Start/Stop"), ("r", "Restart"), ("u", "Upgrade"),
-                               ("b", "Browser UI"), (":", "Command"), ("d", "Remove")):
+                               ("b", "Browser UI"), ("o", "Workspace"), (":", "Command"), ("d", "Remove")):
                 yield Button(f"{label} [dim]{key}[/]", id=f"act-{'colon' if key == ':' else key}", compact=True,
                              variant="error" if key == "d" else "primary" if key == "e" else "default")
         with TabbedContent(id="pages"):
@@ -916,7 +922,7 @@ class NihilTUI(App):
     """
     # Keys usable on the container list and on a container page.
     CONTAINER_KEYS = {"e": "shell", "s": "start_stop", "r": "restart", "u": "upgrade", "U": "upgrade_pull",
-                      "d": "remove", "w": "remove_wipe", "b": "browser", ":": "command"}
+                      "d": "remove", "w": "remove_wipe", "b": "browser", ":": "command", "o": "workspace"}
     BINDINGS = [
         Binding("1", "view('dashboard')", "Dashboard", show=False),
         Binding("2", "view('containers')", "Containers", show=False),
@@ -930,6 +936,7 @@ class NihilTUI(App):
         Binding("w", "remove_wipe", "Remove+wipe", show=False),
         Binding("b", "browser", "Browser UI", show=False),
         Binding("colon", "command", "Command", show=False),
+        Binding("o", "workspace", "Workspace", show=False),
         Binding("n", "new", "New"),
         Binding("slash", "filter", "Filter"),
         Binding("space", "mark", "Mark", show=False),
@@ -1466,6 +1473,23 @@ class NihilTUI(App):
             else:
                 self.notify(f"Opened {url}. Password: nihil info --containers {container.name}", timeout=8)
         self._with_container(open_ui)
+
+    def action_workspace(self) -> None:
+        def open_folder(container):
+            path = workspace_path(container)
+            if not path or not os.path.isdir(path):
+                self.notify(f"{container.name} has no workspace folder on this machine.", severity="warning")
+                return
+            opener = shutil.which("xdg-open") or shutil.which("open")
+            if opener is None:
+                self.copy_to_clipboard(path)
+                self.notify(f"No file manager opener found; path copied: {escape(path)}")
+                return
+            # No shell: the path is one argument, whatever it contains.
+            subprocess.Popen([opener, path], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, start_new_session=True)
+            self.notify(f"Opened {escape(path)}")
+        self._with_container(open_folder)
 
     def action_command(self) -> None:
         def ask(container):
