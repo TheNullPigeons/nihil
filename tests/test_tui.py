@@ -943,3 +943,17 @@ async def test_light_theme_switches_markup_colours_and_is_remembered(tmp_path):
         assert tui.saved_theme() == "nihil"  # unknown names fall back to the default
     finally:
         tui.C.__dict__.update(tui.PALETTES["nihil"])
+
+
+@aio
+async def test_narrow_terminal_hides_the_sidebar_and_secondary_columns():
+    app = _app([_container("box")])
+    async with app.run_test(size=(90, 30)) as pilot:
+        await _settle(pilot)
+        table = app.query_one("#containers")
+        assert [str(c.label) for c in table.columns.values()] == ["Name", "Status", "Image", "VPN", "CPU", "Update"]
+        assert plain(table.get_row_at(0)[:2]) == ["box", "● running"]
+        assert not app.query_one("#sidebar-col").display
+        await pilot.resize_terminal(150, 30)
+        await pilot.pause()
+        assert len(table.columns) == 9 and app.query_one("#sidebar-col").display

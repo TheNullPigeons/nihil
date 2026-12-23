@@ -24,7 +24,7 @@ from typing import Dict, List, Optional
 
 from rich.markup import escape
 from rich.text import Text
-from textual import on, work
+from textual import events, on, work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Grid, Horizontal, Vertical, VerticalScroll
@@ -907,9 +907,15 @@ class ToolsScreen(Screen):
 
 # ----- main app ----------------------------------------------------------------
 
+CONTAINER_COLUMNS = ["Name", "Status", "Image", "Network", "VPN", "Browser UI", "CPU", "Memory", "Update"]
+NARROW = 110  # below this many columns: no sidebar, fewer table columns, one card per row
+NARROW_HIDDEN = {"Network", "Browser UI", "Memory"}
+
+
 class NihilTUI(App):
     TITLE = "nht"
     ENABLE_COMMAND_PALETTE = False
+    HORIZONTAL_BREAKPOINTS = [(0, "-narrow"), (NARROW, "-wide")]
     CSS = """
     #topbar { height: 1; padding: 0 1; background: $panel; }
     #body { height: 1fr; }
@@ -939,6 +945,10 @@ class NihilTUI(App):
     #actions { height: auto; padding: 1 2; }
     #actions Button { margin-right: 2; }
     #cards, #stat-cards { grid-size: 2; grid-gutter: 1 2; height: auto; padding: 1 1; }
+    .-narrow #sidebar-col, .-narrow #actions { display: none; }
+    .-narrow #cards, .-narrow #stat-cards, .-narrow #dash-cards { grid-size: 1; }
+    .-narrow #help-cards { layout: vertical; }
+    .dialog { max-width: 96%; }
     #stats-text { padding: 1 2 0 2; }
     #tools-filter { margin: 0 2 1 2; background: $panel; }
     #log-filter { margin: 1 1; background: $panel; }
@@ -1021,6 +1031,7 @@ class NihilTUI(App):
         self.usage_stats: Dict[str, Dict[str, float]] = {}  # container name -> last stats sample
         self.tasks: Dict[str, float] = {}  # background nihil commands still running -> start time
         self.tools_cache: Dict[str, dict] = {}  # image ref -> tools.json
+        self.narrow: Optional[bool] = None  # set from the terminal width once the table exists
 
     VIEWS = {  # view -> (title, hints shown under it)
         "dashboard": ("Dashboard", "1 2 3 switch view · D doctor · a activity · ? all keys"),
@@ -1059,8 +1070,7 @@ class NihilTUI(App):
         yield Footer()
 
     def on_mount(self) -> None:
-        self.query_one("#containers", DataTable).add_columns(
-            "Name", "Status", "Image", "Network", "VPN", "Browser UI", "CPU", "Memory", "Update")
+        self._set_columns()
         self.query_one("#images", DataTable).add_columns("Image", "Variant", "Status", "Size", "Used by", "Update")
         for theme in THEMES:
             self.register_theme(theme)
@@ -1167,7 +1177,8 @@ class NihilTUI(App):
             if container.name in self.marked:
                 row[0] = f"[b {C.warn}]✔ {escape(container.name)}[/]"
             rows.append((container.name, row))
-        self._fill(self.query_one("#containers", DataTable), rows)
+        keep = [i for i, column in enumerate(CONTAINER_COLUMNS) if not (self.narrow and column in NARROW_HIDDEN)]
+        self._fill(self.query_one("#containers", DataTable), [(key, [row[i] for i in keep]) for key, row in rows])
 
         self.image_rows, rows, installed = {}, [], set()
         for image in images:
@@ -1577,6 +1588,20 @@ class NihilTUI(App):
     def action_refresh_all(self) -> None:
         self.action_refresh()
         self.check_updates()
+
+    def _set_columns(self, width: Optional[int] = None) -> None:
+        narrow = (width or self.size.width) < NARROW
+        if narrow == self.narrow:
+            return
+        self.narrow = narrow
+        table = self.query_one("#containers", DataTable)
+        table.clear(columns=True)
+        table.add_columns(*(c for c in CONTAINER_COLUMNS if not (narrow and c in NARROW_HIDDEN)))
+
+    def on_resize(self, event: events.Resize) -> None:
+        if self.is_mounted and self.narrow is not None and (event.size.width < NARROW) != self.narrow:
+            self._set_columns(event.size.width)
+            self._render()
 
     def watch_theme(self, theme: str) -> None:
         C.__dict__.update(PALETTES.get(theme, PALETTES["nihil"]))
