@@ -661,19 +661,28 @@ class TestRemoveOrphanWorkspaces:
     def test_empty_deletes_only_empty_orphans(self, controller):
         (controller.workspaces / "void").mkdir()
         (controller.workspaces / "named" / "loot.txt").unlink()  # empty, but a container still uses it
-        args = SimpleNamespace(names=[], force=True, wipe=False, workspaces=True, items=0)
+        args = SimpleNamespace(names=[], force=True, wipe=False, workspaces=True, items=[0])
         assert controller._cmd_remove(args) == 0
         assert self._left(controller) == ["link", "mounted", "named", "orphan", "orphan2"]
-        assert controller._cmd_remove(SimpleNamespace(names=["orphan"], force=True, wipe=False, workspaces=True, items=0)) == 1
-        assert controller._cmd_remove(SimpleNamespace(names=[], force=True, wipe=False, workspaces=False, items=0)) == 1
+        assert controller._cmd_remove(SimpleNamespace(names=["orphan"], force=True, wipe=False, workspaces=True, items=[0])) == 1
+        assert controller._cmd_remove(SimpleNamespace(names=[], force=True, wipe=False, workspaces=False, items=[0])) == 1
         assert "orphan" in self._left(controller)
 
     def test_items_deletes_orphans_with_exactly_that_many_items(self, controller):
         (controller.workspaces / "orphan2" / "more.txt").write_text("x")  # orphan: 1 item, orphan2: 2
-        args = SimpleNamespace(names=[], force=True, wipe=False, workspaces=True, items=2)
+        args = SimpleNamespace(names=[], force=True, wipe=False, workspaces=True, items=[2])
         assert controller._cmd_remove(args) == 0
         assert self._left(controller) == ["link", "mounted", "named", "orphan"]
         assert controller._cmd_remove(args) == 0  # nothing matches any more
+
+    def test_items_accepts_several_counts(self, controller):
+        (controller.workspaces / "orphan2" / "more.txt").write_text("x")  # orphan: 1 item, orphan2: 2
+        (controller.workspaces / "three").mkdir()
+        for name in ("a", "b", "c"):
+            (controller.workspaces / "three" / name).write_text("x")
+        args = SimpleNamespace(names=[], force=True, wipe=False, workspaces=True, items=[1, 2])
+        assert controller._cmd_remove(args) == 0
+        assert self._left(controller) == ["link", "mounted", "named", "three"]
 
     def test_checkbox_selection_then_confirm(self, controller):
         args = SimpleNamespace(names=[], force=False, wipe=False, workspaces=True)

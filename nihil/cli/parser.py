@@ -78,6 +78,17 @@ class _ExamplesAction(argparse.Action):
         parser.exit()
 
 
+def _item_counts(value: str) -> list:
+    """--items 0,1,2 -> [0, 1, 2]."""
+    try:
+        counts = sorted({int(part) for part in value.split(",")})
+    except ValueError:
+        counts = [-1]
+    if counts[0] < 0:
+        raise argparse.ArgumentTypeError(f"expected item counts separated by commas (e.g. 0,1,2), got '{value}'")
+    return counts
+
+
 def _add_start_options(parser: argparse.ArgumentParser) -> None:
     privilege = parser.add_mutually_exclusive_group()
     privilege.add_argument("--privileged", dest="privileged", action="store_true", default=None, help="Privileged mode")
@@ -232,8 +243,8 @@ def create_parser() -> argparse.ArgumentParser:
     remove_parser.add_argument("names", nargs="*", help="Container name(s); omit to pick several from a checkbox list")
     remove_parser.add_argument("--force", "-f", action="store_true", help="Force removal")
     remove_parser.add_argument("--workspaces", action="store_true", help="Instead of removing containers, permanently delete orphaned workspaces: directories in ~/.nihil/workspaces that no container uses any more (left by a remove without --wipe). Give workspace name(s), or omit them to pick several from a checkbox list. Asks for confirmation unless --force is also set.")
-    remove_parser.add_argument("--items", type=int, default=None, metavar="N", help="With --workspaces: delete every orphaned workspace that holds exactly N items at its top level, without the checkbox list.")
-    remove_parser.add_argument("--empty", dest="items", action="store_const", const=0, help="Same as --items 0: delete every orphaned workspace that contains nothing.")
+    remove_parser.add_argument("--items", type=_item_counts, default=None, metavar="N[,N...]", help="With --workspaces: delete every orphaned workspace that holds exactly N items at its top level, without the checkbox list. Several counts can be given, separated by commas (e.g. 0,1,2).")
+    remove_parser.add_argument("--empty", dest="items", action="store_const", const=[0], help="Same as --items 0: delete every orphaned workspace that contains nothing.")
     remove_parser.add_argument("--wipe", action="store_true", help="Also permanently delete each container's workspace in ~/.nihil/workspaces (asks for confirmation unless --force is also set). Workspaces mounted with --workspace or --workspace-here are never deleted.")
 
     install_parser = subparsers.add_parser("install", help="Install or update nihil images")

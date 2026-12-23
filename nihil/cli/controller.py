@@ -1137,14 +1137,15 @@ class NihilController:
             print(self.formatter.info(f"No orphaned workspace in {NIHIL_HOME / 'workspaces'}."))
             return 0
         names = list(dict.fromkeys(args.names))
-        items = getattr(args, "items", None)  # --items N, --empty = 0
+        items = getattr(args, "items", None)  # --items 1,2 -> [1, 2], --empty -> [0]
         if items is not None:
             if names:
                 print(self.formatter.error("--items and --empty cannot be combined with workspace names."), file=sys.stderr)
                 return 1
-            names = [name for name, path in orphans.items() if self._workspace_items(path) == str(items)]
+            wanted = {str(count) for count in items}
+            names = [name for name, path in orphans.items() if self._workspace_items(path) in wanted]
             if not names:
-                print(self.formatter.info(f"No orphaned workspace with exactly {items} item(s)."))
+                print(self.formatter.info(f"No orphaned workspace with exactly {' or '.join(sorted(wanted, key=int))} item(s)."))
                 return 0
         try:
             if names:
@@ -1168,7 +1169,7 @@ class NihilController:
                     return 0
             if not args.force:
                 from rich.prompt import Confirm
-                what = "empty workspace(s)" if items == 0 else "workspace(s) and everything in them"
+                what = "empty workspace(s)" if items == [0] else "workspace(s) and everything in them"
                 if not Confirm.ask(f"[?] Permanently delete {len(names)} {what}: {', '.join(names)}?", default=False):
                     print("Aborted.")
                     return 0

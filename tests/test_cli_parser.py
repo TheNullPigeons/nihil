@@ -146,8 +146,12 @@ class TestCreateParser:
         assert args.workspaces is False
         assert args.items is None
         assert parser.parse_args(["remove", "--workspaces"]).workspaces is True
-        assert parser.parse_args(["remove", "--workspaces", "--empty"]).items == 0
-        assert parser.parse_args(["remove", "--workspaces", "--items", "3"]).items == 3
+        assert parser.parse_args(["remove", "--workspaces", "--empty"]).items == [0]
+        assert parser.parse_args(["remove", "--workspaces", "--items", "3"]).items == [3]
+        assert parser.parse_args(["remove", "--workspaces", "--items", "3,1, 2,1"]).items == [1, 2, 3]
+        for bad in ("1,x", "", "1,,2", "-1"):
+            with pytest.raises(SystemExit):
+                parser.parse_args(["remove", "--workspaces", "--items", bad])
 
     def test_parse_exec(self):
         parser = create_parser()
