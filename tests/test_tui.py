@@ -762,6 +762,7 @@ async def test_top_bar_shows_running_actions(monkeypatch):
 
     class SlowProc:
         def __init__(self, argv, **kwargs):
+            assert kwargs["env"]["PYTHONUNBUFFERED"] == "1"  # else the output only shows when it exits
             self.stdout = iter([])
 
         def wait(self):
@@ -774,10 +775,10 @@ async def test_top_bar_shows_running_actions(monkeypatch):
         await _settle(pilot)
         app.run_background(["upgrade", "box", "--pull"])
         await pilot.pause(0.3)
-        assert "⟳ upgrade box" in str(app.query_one("#topbar").render())
+        assert "⟳ upgrade box 0s" in str(app.query_one("#topbar").render())
         release.set()
         await _settle(pilot)
-        assert "⟳" not in str(app.query_one("#topbar").render()) and app.tasks == []
+        assert "⟳" not in str(app.query_one("#topbar").render()) and app.tasks == {}
 
 
 @aio
@@ -874,3 +875,7 @@ async def test_workspace_opens_in_the_file_manager(monkeypatch, tmp_path):
         await pilot.pause()
     assert started == [(["/usr/bin/xdg-open", str(workspace)], started[0][1])]
     assert "shell" not in started[0][1]
+
+
+def test_elapsed():
+    assert [tui._elapsed(s) for s in (0, 59.9, 60, 125)] == ["0s", "59s", "1m00s", "2m05s"]

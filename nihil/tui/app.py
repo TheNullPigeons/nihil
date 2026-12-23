@@ -9,6 +9,7 @@ new container that opens a shell, uninstall).
 import ipaddress
 import os
 import shutil
+import time
 import re
 import shlex
 import subprocess
@@ -137,6 +138,11 @@ def _when(value: Optional[str]) -> str:
         return datetime.fromisoformat(value[:19]).strftime("%Y-%m-%d %H:%M:%S")
     except ValueError:
         return value
+
+
+def _elapsed(seconds: float) -> str:
+    seconds = int(seconds)
+    return f"{seconds // 60}m{seconds % 60:02d}s" if seconds >= 60 else f"{seconds}s"
 
 
 def _since(value: Optional[str], now: Optional[datetime] = None) -> str:
@@ -968,7 +974,7 @@ class NihilTUI(App):
         self._data = ([], [], {}, None, {})
         self.updates: Dict[str, Optional[bool]] = {}  # image tag -> update on the registry
         self.usage_stats: Dict[str, Dict[str, float]] = {}  # container name -> last stats sample
-        self.tasks: List[str] = []  # background nihil commands still running
+        self.tasks: Dict[str, float] = {}  # background nihil commands still running -> start time
         self.tools_cache: Dict[str, dict] = {}  # image ref -> tools.json
 
     VIEWS = {  # view -> (title, hints shown under it)
@@ -1024,6 +1030,7 @@ class NihilTUI(App):
         self.check_updates()
         self.set_interval(REFRESH_SECONDS, self.action_refresh)
         self.set_interval(LIST_STATS_SECONDS, self.poll_usage)
+        self.set_interval(1, lambda: self.tasks and self._chrome())  # elapsed time of running actions
 
     # ----- navigation ------------------------------------------------------------
 
@@ -1206,7 +1213,9 @@ class NihilTUI(App):
         if self.marked:
             top += f"   [b #f59e0b]{len(self.marked)} marked[/]"
         if self.tasks:
-            shown = ", ".join(escape(task) for task in self.tasks[:2]) + (f" +{len(self.tasks) - 2}" if len(self.tasks) > 2 else "")
+            now = time.monotonic()
+            running = [f"{escape(task)} {_elapsed(now - start)}" for task, start in list(self.tasks.items())[:2]]
+            shown = ", ".join(running) + (f" +{len(self.tasks) - 2}" if len(self.tasks) > 2 else "")
             top += f"   [b #f59e0b]⟳ {shown}[/]"
         self.query_one("#topbar", Static).update(top)
         counts = {"dashboard": "", "containers": f"{running}/{len(containers)}", "images": str(len(images))}
@@ -1351,7 +1360,8 @@ class NihilTUI(App):
         self.call_from_thread(self._track_task, task, True)
         self.call_from_thread(self._activity_visible, True)
         self.call_from_thread(log.write, f"[b cyan]$ {escape(label)}[/]")
-        env = {**os.environ, "NO_COLOR": "1", "TERM": "dumb", "COLUMNS": "120"}
+        # Unbuffered: a piped Python child otherwise holds its output until it exits.
+        env = {**os.environ, "NO_COLOR": "1", "TERM": "dumb", "COLUMNS": "120", "PYTHONUNBUFFERED": "1"}
         try:
             proc = subprocess.Popen(NIHIL_CMD + argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                     stderr=subprocess.STDOUT, text=True, errors="replace", env=env)
@@ -1371,9 +1381,9 @@ class NihilTUI(App):
 
     def _track_task(self, task: str, running: bool) -> None:
         if running:
-            self.tasks.append(task)
-        elif task in self.tasks:
-            self.tasks.remove(task)
+            self.tasks[task] = time.monotonic()
+        else:
+            self.tasks.pop(task, None)
         self._chrome()
 
     def run_container_action(self, action: str) -> None:

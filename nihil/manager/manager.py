@@ -311,6 +311,7 @@ class NihilManager:
             TimeRemainingColumn(),
             console=console,
             transient=False,
+            disable=not console.is_terminal,
         ) as progress:
             pull_options = {"stream": True, "decode": True}
             if image_platform:
@@ -325,6 +326,8 @@ class NihilManager:
                     if status:
                         console.print(f"[dim]{status}[/]")
                     continue
+                if not console.is_terminal and status in ("Pull complete", "Already exists"):
+                    console.print(f"{layer_id} {status}")  # no live bar without a terminal (nht's Activity)
                 if layer_id not in tasks:
                     task_id = progress.add_task(
                         "",

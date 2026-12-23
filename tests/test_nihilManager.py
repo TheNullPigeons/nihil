@@ -135,6 +135,22 @@ class TestNihilManager:
             "test-image:latest", stream=True, decode=True, platform="linux/amd64"
         )
 
+    def test_pull_without_terminal_prints_one_line_per_layer(self, mock_docker_client, capsys):
+        """Piped (nht's Activity panel): no live bar, but layer progress still shows as plain lines."""
+        mock_docker_client.api.pull.return_value = [
+            {"status": "Pulling from thenullpigeons/full"},
+            {"id": "a1", "status": "Downloading", "progressDetail": {"current": 5, "total": 10}},
+            {"id": "a1", "status": "Pull complete"},
+            {"id": "b2", "status": "Already exists"},
+        ]
+        with patch('nihil.manager.manager.docker.from_env', return_value=mock_docker_client):
+            with patch('nihil.manager.manager.ensure_filesystem'):
+                with patch('nihil.utils.platform_info.get_image_platform', return_value=None):
+                    with patch.object(NihilManager, 'snapshot_local_image_as_version'):
+                        NihilManager()._pull_with_progress("test-image:latest")
+        out = capsys.readouterr().out
+        assert "a1 Pull complete" in out and "b2 Already exists" in out and "━" not in out
+
     def test_pull_with_progress_uses_native_platform_on_amd64(self, mock_docker_client):
         """Test pull laisse Docker choisir sur un hôte amd64."""
         mock_docker_client.api.pull.return_value = []
