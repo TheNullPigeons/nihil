@@ -118,7 +118,7 @@ def _when(value: Optional[str]) -> str:
         return value
 
 
-def container_overview(manager, container) -> str:
+def container_overview(manager, container, reveal: bool = False) -> str:
     attrs = container.attrs
     config, host, state = attrs.get("Config") or {}, attrs.get("HostConfig") or {}, attrs.get("State") or {}
     networks = (attrs.get("NetworkSettings") or {}).get("Networks") or {}
@@ -157,8 +157,13 @@ def container_overview(manager, container) -> str:
     url = browser_ui_url(container)
     if url:
         password = load_password(container.name)
-        lines += ["", "[b cyan]Browser UI[/]", f"  URL          {url}",
-                  f"  Login        root:{escape(password)}" if password else "  Login        root (password in nihil info)"]
+        if not password:
+            login = "root (password in nihil info)"
+        elif reveal:
+            login = f"root:{escape(password)}  [dim](p: hide)[/]"
+        else:
+            login = "root:••••••••  [dim](p: show, b: copy)[/]"  # screen shares and over-the-shoulder
+        lines += ["", "[b cyan]Browser UI[/]", f"  URL          {url}", f"  Login        {login}"]
     return "\n".join(lines)
 
 
@@ -407,7 +412,8 @@ HELP = """[b]Navigation[/]
   s      start / stop            r  restart
   u      upgrade                 U  upgrade, pulling the latest image first
   d      remove (asks first)     w  remove and wipe its nihil workspace
-  b      open the browser UI     n  new container
+  b      open the browser UI and copy its password      p  show the password (container page)
+  n      new container
   :      run one command in the container (no input; output in Activity)
   Space  mark / unmark (s r u U d w then act on every marked container)
   /      filter the list            Esc  clear the filter, then the marks
@@ -436,13 +442,15 @@ class HelpScreen(ModalScreen[None]):
 # ----- container page ----------------------------------------------------------
 
 class ContainerScreen(Screen):
-    BINDINGS = [Binding("escape", "app.pop_screen", "Back")]
+    BINDINGS = [Binding("escape", "app.pop_screen", "Back"),
+                Binding("p", "toggle_password", "Password", show=False)]
 
     def __init__(self, container) -> None:
         super().__init__()
         self.container = container
         self._log_since: Optional[int] = None
         self._shown = None
+        self.reveal = False
         self.history = {"cpu": deque(maxlen=HISTORY), "mem_pct": deque(maxlen=HISTORY)}
 
     def compose(self) -> ComposeResult:
@@ -495,12 +503,17 @@ class ContainerScreen(Screen):
         if state == self._shown:
             return  # unchanged: keep scroll positions and cursors
         self._shown = state
-        self.query_one("#overview-text", Static).update(container_overview(self.app.manager, container))
+        self.query_one("#overview-text", Static).update(container_overview(self.app.manager, container, self.reveal))
         self._fill_env()
         mounts = self.query_one("#mounts-table", DataTable)
         mounts.clear()
         for row in mount_rows(container):
             mounts.add_row(*row)
+
+    def action_toggle_password(self) -> None:
+        self.reveal = not self.reveal
+        self._shown = None
+        self.show(self.container)
 
     @on(Checkbox.Changed, "#show-internal")
     def _fill_env(self) -> None:
@@ -1113,7 +1126,11 @@ class NihilTUI(App):
                 return
             webbrowser.open(url)
             password = load_password(container.name)
-            self.notify(url + (f"  root:{password}" if password else ""), timeout=10)
+            if password:
+                self.copy_to_clipboard(password)  # OSC 52: never printed on screen
+                self.notify(f"Opened {url}. User root, password copied to the clipboard.", timeout=8)
+            else:
+                self.notify(f"Opened {url}. Password: nihil info --containers {container.name}", timeout=8)
         self._with_container(open_ui)
 
     def action_command(self) -> None:

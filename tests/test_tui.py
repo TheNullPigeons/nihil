@@ -66,8 +66,9 @@ def test_overview_env_and_mounts(monkeypatch):
     assert container_row(manager, box)[2:] == ["full:dev", "bridge", "WireGuard", "6950"]
     overview = container_overview(manager, box)
     for expected in ("2026-12-01 10:00:01", "NET_ADMIN", "/dev/net/tun", "172.17.0.2", "127.0.0.1:6950 → 6950/tcp",
-                     "WireGuard", "root:pw123", "/home/u/.nihil/workspaces/box"):
+                     "WireGuard", "/home/u/.nihil/workspaces/box"):
         assert expected in overview
+    assert "pw123" not in overview and "root:pw123" in container_overview(manager, box, reveal=True)
     assert env_rows(box) == [["API_TOKEN", "***", "user"], ["TARGET", "10.0.0.5", "user"]]
     assert ["NIHIL_VPN_TYPE", "wireguard", "nihil"] in env_rows(box, include_internal=True)
     assert mount_rows(box)[1] == ["bind", "/home/u/vpn/wg0.conf", "/opt/nihil/vpn/wg0.conf", "ro"]
@@ -290,6 +291,29 @@ async def test_browser_ui_opens_the_url(monkeypatch):
         await pilot.press("b")
         await pilot.pause()
     assert opened == ["http://127.0.0.1:6950"]
+
+
+@aio
+async def test_browser_password_is_hidden_until_asked(monkeypatch):
+    monkeypatch.setattr(tui, "load_password", lambda name: "s3cret")
+    monkeypatch.setattr(tui.webbrowser, "open", lambda url: None)
+    app = _app([_container("box", env=["NIHIL_BROWSER_UI=1", "NIHIL_BROWSER_UI_PORT=6950"])])
+    copied, notes = [], []
+    async with app.run_test(size=(120, 40)) as pilot:
+        await _settle(pilot)
+        monkeypatch.setattr(app, "copy_to_clipboard", copied.append)
+        monkeypatch.setattr(app, "notify", lambda msg, **kw: notes.append(msg))
+        await pilot.press("enter")
+        await _settle(pilot)
+        overview = app.screen.query_one("#overview-text")
+        assert "s3cret" not in str(overview.render())
+        await pilot.press("p")
+        await pilot.pause()
+        assert "root:s3cret" in str(overview.render())
+        await pilot.press("p", "b")
+        await pilot.pause()
+        assert "s3cret" not in str(overview.render())
+    assert copied == ["s3cret"] and not any("s3cret" in note for note in notes)
 
 
 @aio
