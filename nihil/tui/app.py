@@ -766,7 +766,10 @@ class NihilTUI(App):
     DataTable > .datatable--even-row { background: $surface 60%; }
     #filter { margin: 0 1; }
     #filter.hidden { display: none; }
-    #dashboard { padding: 1 2; }
+    #dashboard { padding: 0 1; }
+    #tiles { grid-size: 3; grid-gutter: 1 2; height: auto; padding: 0 1; }
+    .tile { height: 4; border: round $panel-lighten-2; border-title-color: $text-muted; padding: 0 1; }
+    #dash-cards { grid-size: 2; grid-columns: 2fr 1fr; grid-gutter: 1 2; height: auto; padding: 1 1; }
     #activity { height: 10; border-top: solid $accent; }
     #activity.hidden { display: none; }
     #hero { height: auto; padding: 1 2 0 2; }
@@ -859,7 +862,12 @@ class NihilTUI(App):
                             id="filter", classes="hidden")
                 with ContentSwitcher(initial="containers", id="main"):
                     with VerticalScroll(id="dashboard"):
-                        yield Static("Loading...", id="dashboard-text")
+                        with Grid(id="tiles"):
+                            for tile in ("running", "images", "updates"):
+                                yield Static(id=f"tile-{tile}", classes="tile")
+                        with Grid(id="dash-cards"):
+                            yield Static(id="dash-containers", classes="card")
+                            yield Static(id="dash-system", classes="card")
                     yield DataTable(id="containers", cursor_type="row", zebra_stripes=True)
                     yield DataTable(id="images", cursor_type="row", zebra_stripes=True)
         yield RichLog(id="activity", highlight=False, markup=True, wrap=True, max_lines=2000, classes="hidden")
@@ -942,7 +950,6 @@ class NihilTUI(App):
         self.containers = {c.name: c for c in containers}
         self.marked &= set(self.containers)
         self._render()
-        self.query_one("#dashboard-text", Static).update(self._dashboard(containers, images, engine))
 
         if isinstance(self.screen, ContainerScreen):
             current = self.containers.get(self.screen.container.name)
@@ -989,6 +996,7 @@ class NihilTUI(App):
             rows = [(key, row) for key, row in rows if needle in f"{row[0]} {row[1]}".lower()]
         self._fill(self.query_one("#images", DataTable), rows)
         self._update_title()
+        self._dashboard()
 
     @staticmethod
     def _cpu_cell(cpu: float) -> str:
@@ -1091,29 +1099,47 @@ class NihilTUI(App):
             self.marked.clear()
         self._render()
 
-    def _dashboard(self, containers, images, engine) -> str:
+    def _dashboard(self) -> None:
+        containers, images, _usage, engine, current = self._data
         running = [c for c in containers if c.status == "running"]
-        vpn = [c.name for c in containers if vpn_label(c) != "-"]
-        browser = [c.name for c in containers if browser_ui_url(c)]
-        lines = [
-            f"[b]nihil {__version__}[/]",
-            "",
-            "[b cyan]Containers[/]",
-            f"  Running      [green]{len(running)}[/]",
-            f"  Stopped      [red]{len(containers) - len(running)}[/]",
-            f"  With VPN     {escape(', '.join(vpn)) or '-'}",
-            f"  Browser UI   {escape(', '.join(browser)) or '-'}",
-            "",
-            "[b cyan]Images[/]",
-            f"  Installed    {len(images)}  ({_size(sum(i.attrs.get('Size', 0) for i in images))})",
-        ]
+        outdated = [c.name for c in containers
+                    if "⬆" in self._update_cell(c, current.get(c.name))]
+        size = _size(sum(i.attrs.get("Size", 0) for i in images))
+        tiles = {
+            "running": ("Running", f"[b #22c55e]{len(running)}[/] [dim]/ {len(containers)}[/]", "containers"),
+            "images": ("Images", f"[b #22d3ee]{len(images)}[/]", f"{size} on disk"),
+            "updates": ("Updates", f"[b {'#f59e0b' if outdated else '#22c55e'}]{len(outdated)}[/]",
+                        "containers to upgrade (u / U)" if outdated else "everything is current"),
+        }
+        for key, (title, value, caption) in tiles.items():
+            tile = self.query_one(f"#tile-{key}", Static)
+            tile.border_title = title
+            tile.update(f"{value}\n[dim]{caption}[/]")
+
+        lines = []
+        for c in sorted(containers, key=lambda c: (c.status != "running", c.name)):
+            stats = self.usage_stats.get(c.name) if c.status == "running" else None
+            extra = [vpn_label(c)] if vpn_label(c) != "-" else []
+            if browser_ui_url(c):
+                extra.append("browser UI")
+            load = f"  [dim]{stats['cpu']:.0f} % cpu[/]" if stats else ""
+            dot = "[#22c55e]●[/]" if c.status == "running" else "[#64748b]○[/]"
+            lines.append(f"{dot} [b]{escape(c.name)}[/]  [dim]{escape(self.manager.short_image_name(c.attrs.get('Config', {}).get('Image', '?')))}"
+                         f"{'  ·  ' + '  ·  '.join(extra) if extra else ''}[/]{load}")
+        box = self.query_one("#dash-containers", Static)
+        box.border_title = "Containers"
+        box.update("\n".join(lines) or "[dim]No container yet: press [b]n[/] to create one.[/]")
+
+        system = [("nihil", __version__)]
         if self._config is not None:
-            lines.append(f"  Source       {self._config.image_source_active} · channel {self._config.image_channel}")
+            system.append(("Images from", f"{self._config.image_source_active} · {self._config.image_channel}"))
         if engine:
-            lines += ["", "[b cyan]Docker[/]",
-                      f"  Engine       {engine.get('Version', '?')}  ({engine.get('Os', '?')}/{engine.get('Arch', '?')})"]
-        lines += ["", "[dim]2: containers · 3: images · D: doctor · ?: help[/]"]
-        return "\n".join(lines)
+            system.append(("Docker", f"{engine.get('Version', '?')}  [dim]{engine.get('Os', '?')}/{engine.get('Arch', '?')}[/]"))
+        system.append(("Update check", "on start and R" if self._config is None or self._config.auto_check_updates
+                       else "[dim]off (updates.auto_check)[/]"))
+        box = self.query_one("#dash-system", Static)
+        box.border_title = "System"
+        box.update(card(system))
 
     @staticmethod
     def _fill(table: DataTable, rows) -> None:

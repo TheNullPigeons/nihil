@@ -282,9 +282,12 @@ async def test_dashboard_summarises_containers_images_and_engine():
         await _settle(pilot)
         await pilot.press("1")
         await pilot.pause()
-        text = str(app.query_one("#dashboard-text").render())
-    assert "Running      1" in text and "Stopped      1" in text and "With VPN     b" in text
-    assert "29.1" in text and "2.0 GB" in text
+        tiles = {t: Text.from_markup(str(app.query_one(f"#tile-{t}").render())).plain for t in ("running", "images", "updates")}
+        listing = str(app.query_one("#dash-containers").render())
+        system = str(app.query_one("#dash-system").render())
+    assert tiles["running"].startswith("1 / 2") and tiles["images"].startswith("1\n2.0 GB")
+    assert tiles["updates"].startswith("0")
+    assert listing.index("a") < listing.index("b") and "OpenVPN" in listing and "29.1" in system
 
 
 @aio
