@@ -231,6 +231,9 @@ def create_parser() -> argparse.ArgumentParser:
     remove_parser = subparsers.add_parser("remove", help="Remove one or more containers")
     remove_parser.add_argument("names", nargs="*", help="Container name(s); omit to pick several from a checkbox list")
     remove_parser.add_argument("--force", "-f", action="store_true", help="Force removal")
+    remove_parser.add_argument("--workspaces", action="store_true", help="Instead of removing containers, permanently delete orphaned workspaces: directories in ~/.nihil/workspaces that no container uses any more (left by a remove without --wipe). Give workspace name(s), or omit them to pick several from a checkbox list. Asks for confirmation unless --force is also set.")
+    remove_parser.add_argument("--items", type=int, default=None, metavar="N", help="With --workspaces: delete every orphaned workspace that holds exactly N items at its top level, without the checkbox list.")
+    remove_parser.add_argument("--empty", dest="items", action="store_const", const=0, help="Same as --items 0: delete every orphaned workspace that contains nothing.")
     remove_parser.add_argument("--wipe", action="store_true", help="Also permanently delete each container's workspace in ~/.nihil/workspaces (asks for confirmation unless --force is also set). Workspaces mounted with --workspace or --workspace-here are never deleted.")
 
     install_parser = subparsers.add_parser("install", help="Install or update nihil images")

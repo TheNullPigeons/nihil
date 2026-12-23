@@ -620,6 +620,76 @@ class TestWipeWorkspaceGuard:
         assert target.exists()
 
 
+class TestRemoveOrphanWorkspaces:
+    """nihil remove --workspaces only deletes workspaces that no container uses any more."""
+
+    @pytest.fixture
+    def controller(self, tmp_path, monkeypatch):
+        from nihil.cli.controller import NihilController
+        from nihil.console import NihilFormatter
+        home = tmp_path / ".nihil"
+        for name in ("named", "mounted", "orphan", "orphan2"):
+            (home / "workspaces" / name).mkdir(parents=True)
+            (home / "workspaces" / name / "loot.txt").write_text("x")
+        (tmp_path / "Downloads").mkdir()
+        (home / "workspaces" / "link").symlink_to(tmp_path / "Downloads")
+        monkeypatch.setattr("nihil.cli.controller.NIHIL_HOME", home)
+        controller = object.__new__(NihilController)
+        controller.formatter = NihilFormatter(use_colors=False)
+        controller.manager = MagicMock()
+        # "named" has a container of that name; "mounted" is the /workspace of a container named otherwise.
+        controller.manager.get_workspace_refs.return_value = ({"named", "box"}, {str(home / "workspaces" / "mounted")})
+        controller.workspaces = home / "workspaces"
+        return controller
+
+    def _left(self, controller):
+        return sorted(p.name for p in controller.workspaces.iterdir())
+
+    def test_only_unused_directories_are_orphans(self, controller):
+        assert list(controller._orphan_workspaces()) == ["orphan", "orphan2"]
+
+    def test_deletes_named_orphans_with_force(self, controller):
+        assert controller._cmd_remove(SimpleNamespace(names=["orphan"], force=True, wipe=False, workspaces=True)) == 0
+        assert self._left(controller) == ["link", "mounted", "named", "orphan2"]
+
+    @pytest.mark.parametrize("name", ["named", "mounted", "link", "missing"])
+    def test_refuses_a_workspace_that_is_not_orphaned(self, controller, name):
+        args = SimpleNamespace(names=["orphan", name], force=True, wipe=False, workspaces=True)
+        assert controller._cmd_remove(args) == 1
+        assert self._left(controller) == ["link", "mounted", "named", "orphan", "orphan2"]
+
+    def test_empty_deletes_only_empty_orphans(self, controller):
+        (controller.workspaces / "void").mkdir()
+        (controller.workspaces / "named" / "loot.txt").unlink()  # empty, but a container still uses it
+        args = SimpleNamespace(names=[], force=True, wipe=False, workspaces=True, items=0)
+        assert controller._cmd_remove(args) == 0
+        assert self._left(controller) == ["link", "mounted", "named", "orphan", "orphan2"]
+        assert controller._cmd_remove(SimpleNamespace(names=["orphan"], force=True, wipe=False, workspaces=True, items=0)) == 1
+        assert controller._cmd_remove(SimpleNamespace(names=[], force=True, wipe=False, workspaces=False, items=0)) == 1
+        assert "orphan" in self._left(controller)
+
+    def test_items_deletes_orphans_with_exactly_that_many_items(self, controller):
+        (controller.workspaces / "orphan2" / "more.txt").write_text("x")  # orphan: 1 item, orphan2: 2
+        args = SimpleNamespace(names=[], force=True, wipe=False, workspaces=True, items=2)
+        assert controller._cmd_remove(args) == 0
+        assert self._left(controller) == ["link", "mounted", "named", "orphan"]
+        assert controller._cmd_remove(args) == 0  # nothing matches any more
+
+    def test_checkbox_selection_then_confirm(self, controller):
+        args = SimpleNamespace(names=[], force=False, wipe=False, workspaces=True)
+        with patch("nihil.features.container_selector.select_containers", return_value=["orphan2"]) as sel, \
+                patch("rich.prompt.Confirm.ask", return_value=False):
+            assert controller._cmd_remove(args) == 0
+        assert [row[0] for row in sel.call_args.args[1]] == ["orphan", "orphan2"]
+        assert sel.call_args.kwargs["count_column"] == 1  # ITEMS, for e / 3e
+        assert "orphan2" in self._left(controller)  # declined: nothing deleted
+        with patch("nihil.features.container_selector.select_containers", return_value=["orphan2"]), \
+                patch("rich.prompt.Confirm.ask", return_value=True):
+            assert controller._cmd_remove(args) == 0
+        assert self._left(controller) == ["link", "mounted", "named", "orphan"]
+        controller.manager.remove_container.assert_not_called()
+
+
 class TestEditorCommand:
     """$EDITOR may carry flags (e.g. 'code --wait'); the argv must split them out."""
 
@@ -815,6 +885,29 @@ def test_container_selector_space_toggles_and_enter_returns_names():
     # La sélection survit au filtre ; Escape vide la recherche.
     assert asyncio.run(search(["space", "/", "b", "e", "t", "enter", "space", "escape", "enter"])) == ["alpha", "beta"]
     assert asyncio.run(search(["/", "z", "z", "escape", "G", "enter"])) == ["gamma"]
+
+
+def test_container_selector_e_checks_the_empty_rows():
+    import asyncio
+    from nihil.features.container_selector import ContainerSelector
+
+    async def run(keys, count_column=1):
+        app = ContainerSelector(["WORKSPACE", "ITEMS"], [["a", "0"], ["b", "3"], ["c", "0"], ["d", "12"]], "t", count_column)
+        async with app.run_test() as pilot:
+            await pilot.press(*keys)
+        return app.return_value
+
+    assert asyncio.run(run(["e", "enter"])) == ["a", "c"]
+    assert asyncio.run(run(["down", "space", "e", "enter"])) == ["a", "b", "c"]  # keeps what was checked
+    assert asyncio.run(run(["e", "e", "down", "enter"])) == ["b"]  # second press unchecks them
+    assert asyncio.run(run(["/", "c", "enter", "e", "escape", "enter"])) == ["c"]  # only among the rows shown
+    assert asyncio.run(run(["3", "e", "enter"])) == ["b"]  # a count typed first: exactly 3 items
+    assert asyncio.run(run(["1", "2", "e", "enter"])) == ["d"]
+    assert asyncio.run(run(["3", "e", "e", "enter"])) == ["a", "b", "c"]  # the count is used once
+    assert asyncio.run(run(["3", "escape", "e", "enter"])) == ["a", "c"]  # Escape drops the count
+    assert asyncio.run(run(["7", "e", "down", "enter"])) == ["b"]  # no row with 7 items
+    assert asyncio.run(run(["/", "3", "enter", "enter"])) == ["b"]  # digits in the search box stay text
+    assert asyncio.run(run(["3", "e", "down", "enter"], None)) == ["b"]  # no count column: e does nothing
 
 
 class TestInteractiveUpgrade(_SelectorFixtures):

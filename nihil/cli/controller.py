@@ -1046,6 +1046,11 @@ class NihilController:
         return 1 if errors > 0 else 0
 
     def _cmd_remove(self, args) -> int:
+        if getattr(args, "workspaces", False):
+            return self._remove_orphan_workspaces(args)
+        if getattr(args, "items", None) is not None:
+            print(self.formatter.error("--items and --empty only work with --workspaces."), file=sys.stderr)
+            return 1
         container_names = args.names
         if not container_names:
             from rich.prompt import Confirm
@@ -1088,6 +1093,88 @@ class NihilController:
             if wipe:
                 self._wipe_workspace(container_name, workspace_path, skip_confirm=args.force)
         return 1 if errors > 0 else 0
+
+    def _orphan_workspaces(self) -> Dict[str, Path]:
+        """Directories in ~/.nihil/workspaces that no container uses: none carries that name and
+        none mounts it as /workspace. Symlinks are skipped (the wipe guard refuses them anyway)."""
+        root = NIHIL_HOME / "workspaces"
+        if not root.is_dir():
+            return {}
+        names, mounts = self.manager.get_workspace_refs()
+        mounted = set()
+        for mount in mounts:
+            try:
+                mounted.add(Path(mount).resolve())
+            except (OSError, RuntimeError):
+                pass
+        return {
+            p.name: p for p in sorted(root.iterdir())
+            if p.is_dir() and not p.is_symlink() and p.name not in names and p.resolve() not in mounted
+        }
+
+    @staticmethod
+    def _workspace_items(path: Path) -> str:
+        """Number of entries at the top of a workspace, "?" when it cannot be read."""
+        try:
+            return str(sum(1 for _ in path.iterdir()))
+        except OSError:
+            return "?"
+
+    def _remove_orphan_workspaces(self, args) -> int:
+        """nihil remove --workspaces: delete workspaces left behind by containers removed without --wipe."""
+        if getattr(args, "wipe", False):
+            print(self.formatter.error("--workspaces cannot be combined with --wipe."), file=sys.stderr)
+            return 1
+        with self._loading("Searching orphaned workspaces..."):
+            orphans = self._orphan_workspaces()
+        if not orphans:
+            print(self.formatter.info(f"No orphaned workspace in {NIHIL_HOME / 'workspaces'}."))
+            return 0
+        names = list(dict.fromkeys(args.names))
+        items = getattr(args, "items", None)  # --items N, --empty = 0
+        if items is not None:
+            if names:
+                print(self.formatter.error("--items and --empty cannot be combined with workspace names."), file=sys.stderr)
+                return 1
+            names = [name for name, path in orphans.items() if self._workspace_items(path) == str(items)]
+            if not names:
+                print(self.formatter.info(f"No orphaned workspace with exactly {items} item(s)."))
+                return 0
+        try:
+            if names:
+                refused = [name for name in names if name not in orphans]
+                if refused:
+                    print(self.formatter.error(
+                        f"Not an orphaned workspace (still used by a container, or missing): {', '.join(refused)}"
+                    ), file=sys.stderr)
+                    return 1
+            else:
+                from nihil.features.container_selector import select_containers
+
+                def row(path: Path) -> List[str]:
+                    return [path.name, self._workspace_items(path), time.strftime("%Y-%m-%d", time.localtime(path.stat().st_mtime))]
+
+                rows = [row(p) for p in orphans.values()]
+                names = select_containers(["WORKSPACE", "ITEMS", "MODIFIED"], rows, "Choose orphaned workspaces to delete",
+                                          count_column=1)
+                if not names:
+                    print("No workspace selected.")
+                    return 0
+            if not args.force:
+                from rich.prompt import Confirm
+                what = "empty workspace(s)" if items == 0 else "workspace(s) and everything in them"
+                if not Confirm.ask(f"[?] Permanently delete {len(names)} {what}: {', '.join(names)}?", default=False):
+                    print("Aborted.")
+                    return 0
+        except (KeyboardInterrupt, EOFError):
+            print("\nAborted.")
+            return 0
+        errors = 0
+        for name in names:
+            with self._loading(f"Deleting workspace '{name}'..."):
+                self._wipe_workspace(name, str(orphans[name]), skip_confirm=True)
+            errors += orphans[name].exists()
+        return 1 if errors else 0
 
     @staticmethod
     def _is_nihil_workspace(path: Path, container_name: str) -> bool:

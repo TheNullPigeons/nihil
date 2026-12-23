@@ -707,6 +707,18 @@ class NihilManager:
                 return mount.get("Source")
         return None
 
+    def get_workspace_refs(self) -> Tuple[Set[str], Set[str]]:
+        """Names of all Docker containers, and every host path bind-mounted as /workspace.
+        Docker errors propagate on purpose: an empty answer would make every workspace look orphaned."""
+        names: Set[str] = set()
+        paths: Set[str] = set()
+        for container in self.client.containers.list(all=True):
+            names.add(container.name)
+            path = self.get_container_workspace_path(container)
+            if path:
+                paths.add(path)
+        return names, paths
+
     def get_used_browser_ui_ports(self) -> Set[int]:
         used: Set[int] = set()
         for c in self.list_containers(all=True):

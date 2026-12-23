@@ -1,5 +1,7 @@
 """Checkbox selector to pick several containers at once (nihil remove / nihil upgrade without names).
-Keys follow the tool selector: j/k, g/G, Space, v (range), / (search), a (all), Enter, q."""
+Keys follow the tool selector: j/k, g/G, Space, v (range), / (search), a (all), Enter, q.
+Also lists the orphaned workspaces of nihil remove --workspaces, where e checks the empty ones
+and a count typed first (3e) checks those holding exactly that many items."""
 
 from textual import on
 from textual.app import App, ComposeResult
@@ -38,15 +40,20 @@ class ContainerSelector(App[list[str] | None]):
         Binding("v", "visual_toggle", "Visual (range)"),
         Binding("/", "search_open", "Search"),
         Binding("a", "toggle_all", "All"),
+        Binding("e", "toggle_count", "Empty (3e: 3 items)"),
         Binding("escape", "escape", show=False),
         Binding("enter", "select", "Confirm", priority=True),
         Binding("q", "cancel", "Cancel"),
     ]
 
-    def __init__(self, headers: list[str], rows: list[list[str]], title: str) -> None:
+    def __init__(self, headers: list[str], rows: list[list[str]], title: str,
+                 count_column: int | None = None) -> None:
         super().__init__()
         self.headers = headers
         self.rows = rows
+        self.count_column = count_column  # column of the item count that `e` / `3e` matches; None: no such key
+        self.count = ""  # digits typed before `e`
+        self.help = HELP + (" | e: select the empty ones | 3e: those with 3 items" if count_column is not None else "")
         self.title_text = title
         self.selected: set[int] = set()  # indexes into self.rows, kept while the search hides rows
         self.shown: list[int] = list(range(len(rows)))  # indexes shown, in table order
@@ -57,7 +64,7 @@ class ContainerSelector(App[list[str] | None]):
         with Container(id="panel-wrap"):
             with Container(id="panel"):
                 yield Static(self.title_text, id="title")
-                yield Static(HELP, id="status")
+                yield Static(self.help, id="status")
                 yield Input(placeholder="/search...", id="search")
                 yield DataTable(id="containers", cursor_type="row")
         yield Footer()
@@ -104,8 +111,21 @@ class ContainerSelector(App[list[str] | None]):
         self.shown = [i for i, row in enumerate(self.rows) if _fuzzy_match(query, *map(str, row))]
         self.visual_anchor = None
         self._render()
-        status = f"Search: {query} | {len(self.shown)} result(s)" if query else HELP
+        self._update_status()
+
+    def _update_status(self) -> None:
+        query = self._search().value.strip().lower()
+        if self.count:
+            status = f"{self.count}e: select the rows with {int(self.count)} item(s) | Esc: cancel"
+        else:
+            status = f"Search: {query} | {len(self.shown)} result(s)" if query else self.help
         self.query_one("#status", Static).update(status)
+
+    def on_key(self, event) -> None:
+        """Digits typed in the list are the count for `e` (vim style: 3e)."""
+        if self.count_column is not None and not self._search().has_focus and (event.character or "").isdigit():
+            self.count += event.character
+            self._update_status()
 
     def _close_search(self, *, clear: bool) -> None:
         search = self._search()
@@ -147,7 +167,11 @@ class ContainerSelector(App[list[str] | None]):
             self._refresh_markers()
 
     def action_escape(self) -> None:
-        """Escape leaves the search box (clearing it), else visual mode, else clears an active filter."""
+        """Escape drops a typed count, else leaves the search box (clearing it), else visual mode, else clears an active filter."""
+        if self.count:
+            self.count = ""
+            self._update_status()
+            return
         if self.visual_anchor is not None and not self._search().has_focus:
             self.action_visual_toggle()
         elif self._search().has_focus or len(self.shown) < len(self.rows):
@@ -167,6 +191,17 @@ class ContainerSelector(App[list[str] | None]):
         self.selected = (self.selected - shown) if shown <= self.selected else (self.selected | shown)
         self._refresh_markers()
 
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        """Hide `e` when the rows have no item count (containers)."""
+        return action != "toggle_count" or self.count_column is not None
+
+    def action_toggle_count(self) -> None:
+        wanted, self.count = str(int(self.count or 0)), ""
+        rows = {i for i in self.shown if str(self.rows[i][self.count_column]) == wanted}
+        self.selected = (self.selected - rows) if rows <= self.selected else (self.selected | rows)
+        self._refresh_markers()
+        self._update_status()
+
     def action_select(self) -> None:
         if self._search().has_focus:  # Enter in the search box keeps the filter and goes back to the list
             self._close_search(clear=False)
@@ -179,6 +214,8 @@ class ContainerSelector(App[list[str] | None]):
         self.exit(None)
 
 
-def select_containers(headers: list[str], rows: list[list[str]], title: str) -> list[str] | None:
-    """str(rows[i][0]) must be the container name (cells may be Rich Text). Returns the chosen names, or None if cancelled."""
-    return ContainerSelector(headers, rows, title).run(inline=True)
+def select_containers(headers: list[str], rows: list[list[str]], title: str,
+                      count_column: int | None = None) -> list[str] | None:
+    """str(rows[i][0]) must be the container name (cells may be Rich Text). Returns the chosen names, or None if cancelled.
+    count_column: index of the column holding an item count; enables `e` (0 items) and `3e` (exactly 3)."""
+    return ContainerSelector(headers, rows, title, count_column).run(inline=True)

@@ -143,6 +143,11 @@ class TestCreateParser:
         assert args.command == "remove"
         assert args.names == ["a", "b"]
         assert args.force is True
+        assert args.workspaces is False
+        assert args.items is None
+        assert parser.parse_args(["remove", "--workspaces"]).workspaces is True
+        assert parser.parse_args(["remove", "--workspaces", "--empty"]).items == 0
+        assert parser.parse_args(["remove", "--workspaces", "--items", "3"]).items == 3
 
     def test_parse_exec(self):
         parser = create_parser()
