@@ -1024,7 +1024,7 @@ class NihilTUI(App):
         Binding("x", "uninstall", "Uninstall"),
         Binding("t", "tools", "Tools"),
         Binding("D", "doctor", "Doctor", show=False),
-        Binding("a", "toggle_activity", "Activity", show=False),
+        Binding("a", "toggle_activity", "Activity"),
         Binding("R", "refresh_all", "Refresh", show=False),
         Binding("T", "toggle_theme", "Theme", show=False),
         Binding("question_mark", "help", "Help"),
@@ -1189,6 +1189,8 @@ class NihilTUI(App):
             return on_main and view == "images"
         if action in ("mark", "visual"):
             return on_main and view == "containers"
+        if action == "toggle_activity":
+            return on_main  # the panel is on the main screen
         if action in ("tab_prev", "tab_next"):
             return on_page or on_main
         if action in ("filter", "view"):

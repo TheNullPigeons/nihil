@@ -440,6 +440,25 @@ async def test_empty_message_stays_right_under_the_list_header():
 
 
 @aio
+async def test_footer_offers_the_activity_panel_where_it_exists():
+    app = _app([_container("box")])
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+
+        def footer():
+            return [key.description for key in app.screen.query("FooterKey")]
+
+        assert "Activity" in footer()
+        await pilot.press("a")
+        assert not app.query_one("#activity").has_class("hidden")
+        await pilot.press("a")
+        assert app.query_one("#activity").has_class("hidden")
+        await pilot.press("enter")
+        await _settle(pilot)
+        assert "Shell" in footer() and "Activity" not in footer()
+
+
+@aio
 async def test_help_lists_every_binding():
     app = _app([_container("box")])
     async with app.run_test() as pilot:
