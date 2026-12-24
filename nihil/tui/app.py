@@ -545,8 +545,8 @@ HELP_SECTIONS = [  # (column, title, rows)
                        ("j k", "next / previous row, scroll"), ("g G", "top / bottom"),
                        ("h l", "previous / next view or tab"),
                        ("Esc", "back / clear filter, then marks"), ("Tab", "move focus"),
-                       ("/", "filter the list"), ("Space", "mark / unmark a container"),
-                       ("v", "mark a range: v, move, then act")]),
+                       ("/", "filter the list"), ("Space", "mark / unmark the row or range"),
+                       ("v", "select a range, then Space or act")]),
     (0, "Images", [("i", "install / update the variant"), ("x", "uninstall"), ("t", "tools in the image")]),
     (0, "Everywhere", [("D", "doctor"), ("a", "show / hide activity"), ("R", "refresh, check image updates"),
                        ("T", "light / dark theme"),
@@ -1060,7 +1060,8 @@ class NihilTUI(App):
         self.containers: Dict[str, object] = {}
         self.image_rows: Dict[str, tuple] = {}
         self.marked: set = set()
-        self.visual: Optional[tuple] = None  # range selection: (anchor container, marks made before it)
+        self.visual: Optional[str] = None  # range selection: the container it starts from
+        self._painted: set = set()  # the range as last drawn
         self._data = ([], [], {}, None, {})
         self.updates: Dict[str, Optional[bool]] = {}  # image tag -> update on the registry
         self.usage_stats: Dict[str, Dict[str, float]] = {}  # container name -> last stats sample
@@ -1240,7 +1241,7 @@ class NihilTUI(App):
     def _show(self, containers, images, usage, engine=None, current=None) -> None:
         self._data = (containers, images, usage, engine, current or {})
         if [c.name for c in containers] != list(self.containers):
-            self.visual = None  # rows moved under the range: keep the marks, stop extending
+            self.visual = None  # rows moved under the range: drop it
         self.containers = {c.name: c for c in containers}
         self.marked &= set(self.containers)
         self._render()
@@ -1257,6 +1258,7 @@ class NihilTUI(App):
         """Fill the tables from the last Docker read, applying the filter and the marks."""
         containers, images, usage, _engine, current = self._data
         needle = self.query_one("#filter", Input).value.strip().lower()
+        selected = self._painted = self._selection()
         rows = []
         for container in containers:
             row = container_row(self.manager, container)
@@ -1267,6 +1269,8 @@ class NihilTUI(App):
                 continue
             if container.name in self.marked:
                 row[0] = f"[b {C.warn}]✔ {escape(container.name)}[/]"
+            if container.name in selected:
+                row[0] = f"[b {C.accent}]▶[/] {row[0]}"
             rows.append((container.name, row))
         keep = [i for i, column in enumerate(CONTAINER_COLUMNS) if not (self.narrow and column in NARROW_HIDDEN)]
         self._fill(self.query_one("#containers", DataTable), [(key, [row[i] for i in keep]) for key, row in rows])
@@ -1358,8 +1362,10 @@ class NihilTUI(App):
         if containers or images:
             top += (f"   [{C.ok}]● {running} running[/]  [{C.muted}]○ {len(containers) - running} stopped[/]"
                     f"  [dim]·  {len(images)} image{'s' * (len(images) != 1)}[/]")
+        if self.visual:
+            top += f"   [b {C.accent}]VISUAL {len(self._painted)} selected[/]"
         if self.marked:
-            top += f"   [b {C.warn}]{'VISUAL ' if self.visual else ''}{len(self.marked)} marked[/]"
+            top += f"   [b {C.warn}]{len(self.marked)} marked[/]"
         if self.tasks:
             now = time.monotonic()
             running = [f"{escape(task)} {_elapsed(now - start)}" for task, start in list(self.tasks.items())[:2]]
@@ -1394,44 +1400,44 @@ class NihilTUI(App):
         self.query_one(f"#{self._view()}").focus()
 
     def action_mark(self) -> None:
+        """Space: mark / unmark the current container, or the whole range selected with v."""
+        selected = self._selection()
+        if selected:
+            self.marked = self.marked - selected if selected <= self.marked else self.marked | selected
+            self.visual = None
+            self._render()
+            return
         name = self._selected("#containers")
         if name is None:
             return
-        self.visual = None
         self.marked ^= {name}
         self._render()
         table = self.query_one("#containers", DataTable)
         table.move_cursor(row=table.cursor_row + 1)
 
     def action_visual(self) -> None:
-        """v: mark every container from here to the cursor; v again keeps the marks, Esc drops them."""
-        name = self._selected("#containers")
-        if self.visual:
-            self._extend_visual()
-            self.visual = None
-        elif name is not None:
-            self.visual = (name, set(self.marked))
-            self._extend_visual()
+        """v: select from here to the cursor; v again or Esc drops the selection."""
+        self.visual = None if self.visual else self._selected("#containers")
         self._render()
 
-    @on(DataTable.RowHighlighted, "#containers")
-    def _extend_visual(self) -> None:
+    def _selection(self) -> set:
+        """Containers between the row where v was pressed and the cursor."""
         name = self._selected("#containers")
         if not self.visual or name is None:
-            return
-        anchor, before = self.visual
+            return set()
         names = [key.value for key in self.query_one("#containers", DataTable).rows]
-        start, end = sorted((names.index(anchor), names.index(name)))
-        marked = before | set(names[start:end + 1])
-        if marked != self.marked:
-            self.marked = marked
+        start, end = sorted((names.index(self.visual), names.index(name)))
+        return set(names[start:end + 1])
+
+    @on(DataTable.RowHighlighted, "#containers")
+    def _repaint_selection(self) -> None:
+        if self._selection() != self._painted:  # _render() moves the cursor too: do not loop
             self._render()
 
     def action_clear(self) -> None:
         """Esc on the lists: drop the range selection, else clear the filter, then the marks."""
         box = self.query_one("#filter", Input)
         if self.visual:
-            self.marked = self.visual[1]
             self.visual = None
         elif box.value or not box.has_class("hidden"):
             box.value = ""
@@ -1567,10 +1573,10 @@ class NihilTUI(App):
         getattr(self, f"action_{action}")()
 
     def _targets(self) -> List:
-        """Marked containers on the list, else the current one."""
-        self._extend_visual()  # the cursor may have moved just before this key
-        if self.marked and not isinstance(self.screen, ContainerScreen) and self._view() == "containers":
-            return [self.containers[name] for name in sorted(self.marked) if name in self.containers]
+        """On the list, the range selected with v, else the marked containers, else the current one."""
+        names = self._selection() or self.marked
+        if names and not isinstance(self.screen, ContainerScreen) and self._view() == "containers":
+            return [self.containers[name] for name in sorted(names) if name in self.containers]
         container = self._target_container()
         return [container] if container is not None else []
 
@@ -1583,8 +1589,8 @@ class NihilTUI(App):
         build(targets, [c.name for c in targets])
 
     def _unmark(self) -> None:
-        self.visual = None
-        if self.marked:
+        if self.marked or self.visual:
+            self.visual = None
             self.marked.clear()
             self._render()
 

@@ -607,27 +607,38 @@ async def test_marked_containers_are_handled_together():
 
 
 @aio
-async def test_v_marks_a_range_of_containers():
+async def test_v_selects_a_range_that_space_marks():
     boxes = [_container(name) for name in "abcd"]
     app = _app(boxes)
     async with app.run_test() as pilot:
         await _settle(pilot)
+        table = app.query_one("#containers")
+
+        def names():
+            return [plain([table.get_row_at(i)[0]])[0] for i in range(table.row_count)]
+
         await pilot.press("j", "v", "j", "j")
         await pilot.pause()
-        assert app.marked == {"b", "c", "d"} and app.query_one("#containers").cursor_row == 3
+        assert app.marked == set() and names() == ["a", "▶ b", "▶ c", "▶ d"] and table.cursor_row == 3
         await pilot.press("k", "k", "up")  # shrinks, then grows on the other side of the anchor
         await pilot.pause()
-        assert app.marked == {"a", "b"}
-        await pilot.press("escape")
+        assert names() == ["▶ a", "▶ b", "c", "d"]
+        await pilot.press("space")
         await pilot.pause()
-        assert app.marked == set() and app.visual is None
+        assert app.marked == {"a", "b"} and app.visual is None and names() == ["✔ a", "✔ b", "c", "d"]
 
-        await pilot.press("v", "j", "v", "G")  # v again: the marks stay, the cursor moves freely
+        await pilot.press("g", "j", "v", "j", "space")  # partly marked: marks the rest
+        assert app.marked == {"a", "b", "c"}
+        await pilot.press("k", "v", "j", "space")  # all marked: unmarks
+        assert app.marked == {"a"}
+        for key in ("escape", "v"):  # both drop the selection and leave the marks
+            await pilot.press("v", "k", key)
+            await pilot.pause()
+            assert app.marked == {"a"} and app.visual is None and names() == ["✔ a", "b", "c", "d"]
+
+        await pilot.press("G", "v", "k", "s")  # an action takes the selection, not the marks
         await pilot.pause()
-        assert app.marked == {"a", "b"}
-        await pilot.press("escape", "g", "v", "j", "s")  # acts on the range, then leaves visual mode
-        await pilot.pause()
-        app.run_background.assert_called_once_with(["stop", "a", "b"])
+        app.run_background.assert_called_once_with(["stop", "c", "d"])
         assert app.marked == set() and app.visual is None
 
         await pilot.press("g", "j", "v", "j")
@@ -635,9 +646,9 @@ async def test_v_marks_a_range_of_containers():
         app.manager.list_containers.return_value = [boxes[0], boxes[1], boxes[3]]  # c, under the cursor, is gone
         app.action_refresh()
         await _settle(pilot)
-        assert app.marked == {"b"} and app.visual is None  # the cursor reset must not add rows
+        assert app.visual is None  # the cursor reset must not select other rows
 
-        await pilot.press("v", "slash", "d")  # the anchor is filtered out
+        await pilot.press("v", "slash", "d")  # the first row of the range is filtered out
         await pilot.pause()
         assert app.visual is None
 
