@@ -40,6 +40,7 @@ class TestEnsureFilesystem:
         assert (base / "nvim" / "init.vim").exists()
         assert (base / "tmux").is_dir()
         assert (base / "tmux" / "tmux.conf").exists()
+        assert (base / "zellij").is_dir()
 
     def test_ensure_filesystem_makes_nihil_home_private(self, tmp_path, monkeypatch):
         home = tmp_path / "nihil"

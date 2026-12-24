@@ -73,6 +73,11 @@ def ensure_filesystem() -> None:
             "# set -g mouse on\n"
         )
 
+    # --- zellij ---
+    # Created here, as the user: otherwise the container creates it as root. Left empty
+    # because any file in it is copied over ~/.config/zellij in the container.
+    (base / "zellij").mkdir(parents=True, exist_ok=True)
+
     # --- user setup script ---
     user_setup = base / "load_user_setup.sh"
     if not user_setup.exists():
