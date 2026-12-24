@@ -28,6 +28,7 @@ from rich.text import Text
 from textual import events, on, work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
+from textual.coordinate import Coordinate
 from textual.containers import Grid, Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen, Screen
 from textual.theme import BUILTIN_THEMES
@@ -1456,14 +1457,22 @@ class NihilTUI(App):
     @staticmethod
     def _fill(table: DataTable, rows) -> None:
         """Replace the rows but keep the cursor on the same key."""
-        current = None
+        keys = [key for key, _ in rows]
+        if keys and keys == [key.value for key in table.rows]:
+            # clear() scrolls to the top until the next frame: the periodic refresh must not flash
+            for y, (_key, row) in enumerate(rows):
+                for x, (old, new) in enumerate(zip(table.get_row_at(y), row)):
+                    if old != new:
+                        table.update_cell_at(Coordinate(y, x), new, update_width=True)
+            return
+        current, scroll_y = None, table.scroll_y
         if table.row_count:
             current = table.coordinate_to_cell_key(table.cursor_coordinate).row_key.value
         table.clear()
         for key, row in rows:
             table.add_row(*row, key=key)
-        keys = [key for key, _ in rows]
         if current in keys:
+            table.scroll_y = scroll_y
             table.move_cursor(row=keys.index(current))
 
     def _selected(self, table_id: str) -> Optional[str]:

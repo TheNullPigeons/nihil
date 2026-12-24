@@ -459,6 +459,38 @@ async def test_footer_offers_the_activity_panel_where_it_exists():
 
 
 @aio
+async def test_refresh_never_draws_the_list_scrolled_elsewhere(monkeypatch):
+    drawn, render_lines = set(), tui.DataTable.render_lines
+
+    def spy(table, crop):
+        if table.id == "containers":
+            drawn.add(int(table.scroll_offset.y))
+        return render_lines(table, crop)
+
+    monkeypatch.setattr(tui.DataTable, "render_lines", spy)
+    boxes = [_container(f"c{i:02}") for i in range(30)]
+    app = _app(boxes)
+    async with app.run_test(size=(140, 20)) as pilot:
+        await _settle(pilot)
+        table = app.query_one("#containers")
+        await pilot.press("G", "k", "k")
+        await _settle(pilot)
+        bottom = table.max_scroll_y
+        for change in ("nothing", "status", "removed"):
+            if change == "status":
+                boxes[25].status = "exited"
+            if change == "removed":
+                app.manager.list_containers.return_value = boxes[1:]
+            drawn.clear()
+            app.action_refresh()
+            await _settle(pilot)
+            await pilot.pause(0.1)
+            assert drawn <= {bottom, bottom - 1} and app._selected("#containers") == "c27", change
+            if change == "status":
+                assert plain([table.get_row_at(25)[2]]) == ["○ exited"]
+
+
+@aio
 async def test_help_lists_every_binding():
     app = _app([_container("box")])
     async with app.run_test() as pilot:
