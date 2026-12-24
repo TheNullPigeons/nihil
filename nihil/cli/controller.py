@@ -545,6 +545,11 @@ class NihilController:
                     f"Container '{container_name}' already exists; --env is ignored. "
                     f"Recreate it to apply new environment variables, e.g.: nihil upgrade {container_name} --env ..."
                 ))
+            if getattr(args, "hostname", None):
+                print(self.formatter.warning(
+                    f"Container '{container_name}' already exists; --hostname is ignored. "
+                    f"Recreate it to change its hostname, e.g.: nihil upgrade {container_name} --hostname {args.hostname}"
+                ))
             if getattr(args, "vpn", None) and self._container_uses_host_network(container):
                 print(self.formatter.error(
                     "This existing container uses host networking. VPN is refused because the VPN would modify the host network namespace. "
@@ -682,6 +687,7 @@ class NihilController:
                 browser_ui_password=browser_ui_password if browser_ui_enabled else None,
                 environment=environment,
                 systemd=getattr(args, "systemd", False),
+                hostname=getattr(args, "hostname", None),
             )
             verbose_info(f"Container '{container_name}' created.")
             verbose_info(f"Starting container '{container_name}'...")
@@ -1448,6 +1454,11 @@ class NihilController:
                 if snapshot.get("network_mode") != new_network_mode:
                     snapshot["network_mode"] = new_network_mode
                     config_changes.append(f"network: {requested_network}")
+
+            requested_hostname = getattr(args, "hostname", None)
+            if requested_hostname and snapshot.get("hostname") != requested_hostname:
+                snapshot["hostname"] = requested_hostname
+                config_changes.append(f"hostname: {requested_hostname}")
 
             if requested_workspace is not None:
                 old_workspace = None

@@ -185,6 +185,9 @@ class TestNihilManager:
                 assert config["privileged"] is False
                 assert config["hostname"] == "test-container"
 
+                manager.create_container("test-container", hostname="WS01")
+                assert mock_docker_client.containers.create.call_args.kwargs["hostname"] == "WS01"
+
     def test_create_container_gui_sets_java_and_qt_compatibility(self, mock_docker_client):
         mock_docker_client.containers.create.return_value = MagicMock()
         mock_docker_client.images.get.return_value = MagicMock()

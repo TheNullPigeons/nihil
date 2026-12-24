@@ -374,6 +374,7 @@ class NihilManager:
         browser_ui_password: Optional[str] = None,
         environment: Optional[Dict[str, str]] = None,
         systemd: bool = False,
+        hostname: Optional[str] = None,
     ):
         if image is None:
             image = self.DEFAULT_IMAGE
@@ -387,7 +388,7 @@ class NihilManager:
             "tty": True,
             "stdin_open": True,
             "privileged": privileged,
-            "hostname": name,
+            "hostname": hostname or name,
         }
         if volumes is None:
             volumes = {}

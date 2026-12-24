@@ -4,6 +4,7 @@
 
 from nihil.features.images import VARIANTS
 import argparse
+import re
 
 from nihil import __version__
 
@@ -32,6 +33,7 @@ EXAMPLES = """Examples:
   nihil --help                         Display this help
   nihil info                           Show images and containers
   nihil start pentest --privileged     Start a privileged container
+  nihil start pentest --hostname WS01  Start with a custom hostname
   nihil start pentest --verbose        Show detailed startup information
   nihil start htb --vpn lab.ovpn       Start with an OpenVPN tunnel
   nihil start htb --vpn wg0.conf       Start with a WireGuard tunnel
@@ -87,6 +89,15 @@ def _item_counts(value: str) -> list:
     if counts[0] < 0:
         raise argparse.ArgumentTypeError(f"expected item counts separated by commas (e.g. 0,1,2), got '{value}'")
     return counts
+
+
+def _hostname(value: str) -> str:
+    # Linux caps a hostname at 64 bytes; past that the container fails to start with an opaque runtime error.
+    if not re.fullmatch(r"[A-Za-z0-9_]([A-Za-z0-9_.-]{0,62}[A-Za-z0-9_])?", value):
+        raise argparse.ArgumentTypeError(
+            f"invalid hostname '{value}': use at most 64 letters, digits, '-', '_' or '.', starting and ending with a letter, digit or '_'"
+        )
+    return value
 
 
 def _add_start_options(parser: argparse.ArgumentParser) -> None:
@@ -225,6 +236,7 @@ def create_parser() -> argparse.ArgumentParser:
     start_parser.add_argument("name", help="Container name")
     start_parser.add_argument("--verbose", "-v", action="store_true", help="Show detailed startup steps and container information")
     _add_start_options(start_parser)
+    start_parser.add_argument("--hostname", type=_hostname, default=None, metavar="NAME", help="Hostname of a new container (default: the container name).")
     start_parser.add_argument("--vpn-user", metavar="USER", default=None, help="VPN username, for configs that use auth-user-pass. Prompts for the password unless --vpn-pass is given.")
     start_parser.add_argument("--vpn-pass", metavar="PASSWORD", default=None, help="VPN password (visible in shell history and ps; prefer the prompt).")
     start_parser.add_argument(
@@ -272,6 +284,7 @@ def create_parser() -> argparse.ArgumentParser:
     upgrade_privilege.add_argument("--privileged", action="store_true", help="Recreate the container in privileged mode.")
     upgrade_privilege.add_argument("--standard", action="store_true", help="Recreate the container without privileged mode.")
     upgrade_parser.add_argument("--network", choices=["docker", "host", "disabled", "nat"], default=None, help="Change network mode during the upgrade.")
+    upgrade_parser.add_argument("--hostname", type=_hostname, default=None, metavar="NAME", help="Change the container's hostname; preserved on later upgrades.")
     upgrade_parser.add_argument("--workspace", "-w", default=None, metavar="PATH", help="Change the host path mounted as /workspace.")
     upgrade_parser.add_argument("--workspace-here", "-W", action="store_true", help="Mount the current working directory as /workspace during the upgrade.")
     upgrade_parser.add_argument("--env", "-e", action="append", default=None, metavar="KEY[=VALUE]", help="Add or override an environment variable in the recreated container (repeatable). Without VALUE, forwards the value from the host environment.")

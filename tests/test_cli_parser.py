@@ -241,6 +241,16 @@ class TestCreateParser:
         args = parser.parse_args(["upgrade", "pentest", "-e", "TOKEN=abc", "--env", "HOME_VAR"])
         assert args.env == ["TOKEN=abc", "HOME_VAR"]
 
+    @pytest.mark.parametrize("command", ["start", "upgrade"])
+    def test_parse_hostname(self, command):
+        parser = create_parser()
+        assert parser.parse_args([command, "pentest"]).hostname is None
+        assert parser.parse_args([command, "pentest", "--hostname", "DESKTOP-K4T2Q9"]).hostname == "DESKTOP-K4T2Q9"
+        assert parser.parse_args([command, "pentest", "--hostname", "a" * 64]).hostname == "a" * 64
+        for invalid in ("a" * 65, "-ws01", "ws01.", "ws 01", "ws;id", ""):
+            with pytest.raises(SystemExit):
+                parser.parse_args([command, "pentest", "--hostname", invalid])
+
     def test_parse_tools_ctf(self):
         parser = create_parser()
         args = parser.parse_args(["tools", "defender"])
