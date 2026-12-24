@@ -348,6 +348,64 @@ async def test_cursor_stays_on_the_same_container_after_refresh():
 
 
 @aio
+async def test_vim_keys_move_in_the_lists_and_between_views():
+    app = _app([_container("a"), _container("b"), _container("c")])
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        table = app.query_one("#containers")
+        for key, row in (("j", 1), ("G", 2), ("k", 1), ("g", 0)):
+            await pilot.press(key)
+            assert table.cursor_row == row, key
+        for key, view in (("l", "images"), ("l", "dashboard"), ("h", "images"), ("h", "containers")):
+            await pilot.press(key)
+            await pilot.pause()
+            assert app._view() == view and app.focused.id == view
+        await pilot.press("slash", *"jkgGhl")  # typed in the filter, not motions
+        await pilot.pause()
+        assert app.query_one("#filter").value == "jkgGhl" and app._view() == "containers"
+        await pilot.press("escape")
+        app.query_one("#sidebar").focus()
+        for key, view in (("G", "images"), ("k", "containers"), ("g", "dashboard"), ("j", "containers")):
+            await pilot.press(key)
+            await pilot.pause()
+            assert app._view() == view, key
+
+
+@aio
+async def test_vim_keys_on_the_container_page_and_under_a_dialog():
+    app = _app([_container("box", env=[f"VAR{i}=value{i}" for i in range(60)]), _container("other")])
+    async with app.run_test(size=(120, 20)) as pilot:
+        await _settle(pilot)
+        await pilot.press("enter")
+        await _settle(pilot)
+        pages = app.screen.query_one("#pages")
+        await pilot.press("l")
+        await pilot.pause()
+        assert pages.active == "environment"
+        env = app.screen.query_one("#env")
+        await pilot.press("j", "j", "k")  # the tab bar has the focus: the table of the tab moves
+        assert env.cursor_row == 1
+        await pilot.press("G")
+        assert env.cursor_row == 59
+        await pilot.press("l")  # from inside the table
+        await pilot.pause()
+        assert pages.active == "mounts"
+        await pilot.press("h", "h", "h")
+        await pilot.pause()
+        assert pages.active == "vpn"  # wraps around
+        await pilot.press("escape", "question_mark")
+        await pilot.pause()
+        dialog = app.screen.query_one(tui.HelpScroll)
+        await pilot.press("G", "l")
+        await pilot.pause(0.5)
+        assert dialog.scroll_y == dialog.max_scroll_y > 0
+        assert isinstance(app.screen, tui.HelpScreen) and app._view() == "containers"
+        await pilot.press("g")
+        await pilot.pause(0.5)
+        assert dialog.scroll_y == 0
+
+
+@aio
 async def test_help_lists_every_binding():
     app = _app([_container("box")])
     async with app.run_test() as pilot:
@@ -546,6 +604,42 @@ async def test_marked_containers_are_handled_together():
         await pilot.press("r")  # without marks: only the row under the cursor (moved to c by Space)
         await pilot.pause()
         app.run_background.assert_called_with(["restart", "c", "--no-shell"])
+
+
+@aio
+async def test_v_marks_a_range_of_containers():
+    boxes = [_container(name) for name in "abcd"]
+    app = _app(boxes)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await pilot.press("j", "v", "j", "j")
+        await pilot.pause()
+        assert app.marked == {"b", "c", "d"} and app.query_one("#containers").cursor_row == 3
+        await pilot.press("k", "k", "up")  # shrinks, then grows on the other side of the anchor
+        await pilot.pause()
+        assert app.marked == {"a", "b"}
+        await pilot.press("escape")
+        await pilot.pause()
+        assert app.marked == set() and app.visual is None
+
+        await pilot.press("v", "j", "v", "G")  # v again: the marks stay, the cursor moves freely
+        await pilot.pause()
+        assert app.marked == {"a", "b"}
+        await pilot.press("escape", "g", "v", "j", "s")  # acts on the range, then leaves visual mode
+        await pilot.pause()
+        app.run_background.assert_called_once_with(["stop", "a", "b"])
+        assert app.marked == set() and app.visual is None
+
+        await pilot.press("g", "j", "v", "j")
+        await pilot.pause()
+        app.manager.list_containers.return_value = [boxes[0], boxes[1], boxes[3]]  # c, under the cursor, is gone
+        app.action_refresh()
+        await _settle(pilot)
+        assert app.marked == {"b"} and app.visual is None  # the cursor reset must not add rows
+
+        await pilot.press("v", "slash", "d")  # the anchor is filtered out
+        await pilot.pause()
+        assert app.visual is None
 
 
 def _stats(cpu_total, mem_used):

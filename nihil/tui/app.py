@@ -542,8 +542,11 @@ class CommandScreen(ModalScreen[Optional[str]]):
 
 HELP_SECTIONS = [  # (column, title, rows)
     (0, "Navigation", [("1 2 3", "dashboard / containers / images"), ("Enter", "open the container page"),
+                       ("j k", "next / previous row, scroll"), ("g G", "top / bottom"),
+                       ("h l", "previous / next view or tab"),
                        ("Esc", "back / clear filter, then marks"), ("Tab", "move focus"),
-                       ("/", "filter the list"), ("Space", "mark / unmark a container")]),
+                       ("/", "filter the list"), ("Space", "mark / unmark a container"),
+                       ("v", "mark a range: v, move, then act")]),
     (0, "Images", [("i", "install / update the variant"), ("x", "uninstall"), ("t", "tools in the image")]),
     (0, "Everywhere", [("D", "doctor"), ("a", "show / hide activity"), ("R", "refresh, check image updates"),
                        ("T", "light / dark theme"),
@@ -561,11 +564,20 @@ HELP = "\n\n".join(f"[b]{title}[/]\n" + "\n".join(f"  {keys:<8} {text}" for keys
                     for _column, title, rows in HELP_SECTIONS)
 
 
+class HelpScroll(VerticalScroll):
+    BINDINGS = [  # the app's own keys are off under a dialog
+        Binding("j", "scroll_down", show=False),
+        Binding("k", "scroll_up", show=False),
+        Binding("g", "scroll_home", show=False),
+        Binding("G", "scroll_end", show=False),
+    ]
+
+
 class HelpScreen(ModalScreen[None]):
     BINDINGS = [Binding("escape,q,question_mark", "dismiss", "Close")]
 
     def compose(self) -> ComposeResult:
-        with VerticalScroll(classes="dialog help"):
+        with HelpScroll(classes="dialog help"):
             yield Label("[b]Keys[/]  [dim]Esc to close[/]")
             with Horizontal(id="help-cards"):
                 for column in (0, 1):
@@ -1002,6 +1014,12 @@ class NihilTUI(App):
         Binding("1", "view('dashboard')", "Dashboard", show=False),
         Binding("2", "view('containers')", "Containers", show=False),
         Binding("3", "view('images')", "Images", show=False),
+        Binding("j", "vi_down", "Down", show=False),
+        Binding("k", "vi_up", "Up", show=False),
+        Binding("g", "vi_top", "Top", show=False),
+        Binding("G", "vi_bottom", "Bottom", show=False),
+        Binding("h", "tab_prev", "Previous view", show=False),
+        Binding("l", "tab_next", "Next view", show=False),
         Binding("e", "shell", "Shell"),
         Binding("s", "start_stop", "Start/Stop"),
         Binding("r", "restart", "Restart", show=False),
@@ -1015,6 +1033,7 @@ class NihilTUI(App):
         Binding("n", "new", "New"),
         Binding("slash", "filter", "Filter"),
         Binding("space", "mark", "Mark", show=False),
+        Binding("v", "visual", "Visual", show=False),
         Binding("escape", "clear", "Clear", show=False),
         Binding("i", "install", "Install/Update"),
         Binding("x", "uninstall", "Uninstall"),
@@ -1041,6 +1060,7 @@ class NihilTUI(App):
         self.containers: Dict[str, object] = {}
         self.image_rows: Dict[str, tuple] = {}
         self.marked: set = set()
+        self.visual: Optional[tuple] = None  # range selection: (anchor container, marks made before it)
         self._data = ([], [], {}, None, {})
         self.updates: Dict[str, Optional[bool]] = {}  # image tag -> update on the registry
         self.usage_stats: Dict[str, Dict[str, float]] = {}  # container name -> last stats sample
@@ -1114,6 +1134,58 @@ class NihilTUI(App):
         self.refresh_bindings()
         self._chrome()
 
+    def _vi_target(self):
+        """What j/k/g/G move: the focused list or scroll area, else the main one of the page."""
+        if isinstance(self.focused, (DataTable, ListView, RichLog, VerticalScroll)):
+            return self.focused
+        if isinstance(self.screen, ContainerScreen):
+            pane = self.screen.query_one("#pages", TabbedContent).active_pane
+            return pane.query("DataTable, RichLog, VerticalScroll").first()
+        if isinstance(self.screen, ToolsScreen):
+            return self.screen.query_one("#tools-table")
+        return self.query_one(f"#{self._view()}")
+
+    def action_vi_down(self) -> None:
+        target = self._vi_target()
+        target.focus()
+        target.action_cursor_down() if isinstance(target, (DataTable, ListView)) else target.action_scroll_down()
+
+    def action_vi_up(self) -> None:
+        target = self._vi_target()
+        target.focus()
+        target.action_cursor_up() if isinstance(target, (DataTable, ListView)) else target.action_scroll_up()
+
+    def action_vi_top(self) -> None:
+        self._vi_edge(bottom=False)
+
+    def action_vi_bottom(self) -> None:
+        self._vi_edge(bottom=True)
+
+    def _vi_edge(self, bottom: bool) -> None:
+        target = self._vi_target()
+        target.focus()
+        if isinstance(target, ListView):
+            target.index = len(target) - 1 if bottom else 0
+        elif isinstance(target, DataTable):  # its scroll_home / scroll_end move sideways
+            target.action_scroll_bottom() if bottom else target.action_scroll_top()
+        else:
+            target.action_scroll_end() if bottom else target.action_scroll_home()
+
+    def action_tab_prev(self) -> None:
+        self._cycle(-1)
+
+    def action_tab_next(self) -> None:
+        self._cycle(1)
+
+    def _cycle(self, step: int) -> None:
+        if isinstance(self.screen, ContainerScreen):
+            tabs = self.screen.query_one("#pages", TabbedContent).query_one("Tabs")
+            tabs.focus()  # the focused widget may be in the tab being left
+            tabs.action_next_tab() if step > 0 else tabs.action_previous_tab()
+            return
+        views = list(self.VIEWS)
+        self.action_view(views[(views.index(self._view()) + step) % len(views)])
+
     @on(ListView.Highlighted, "#sidebar")
     def _nav(self, event: ListView.Highlighted) -> None:
         if event.item is not None and event.item.id:
@@ -1143,8 +1215,10 @@ class NihilTUI(App):
             return on_page or (on_main and view == "containers")
         if action in ("install", "uninstall", "tools"):
             return on_main and view == "images"
-        if action == "mark":
+        if action in ("mark", "visual"):
             return on_main and view == "containers"
+        if action in ("tab_prev", "tab_next"):
+            return on_page or on_main
         if action in ("filter", "view"):
             return on_main and (action == "view" or view != "dashboard")
         return True
@@ -1165,6 +1239,8 @@ class NihilTUI(App):
 
     def _show(self, containers, images, usage, engine=None, current=None) -> None:
         self._data = (containers, images, usage, engine, current or {})
+        if [c.name for c in containers] != list(self.containers):
+            self.visual = None  # rows moved under the range: keep the marks, stop extending
         self.containers = {c.name: c for c in containers}
         self.marked &= set(self.containers)
         self._render()
@@ -1283,7 +1359,7 @@ class NihilTUI(App):
             top += (f"   [{C.ok}]● {running} running[/]  [{C.muted}]○ {len(containers) - running} stopped[/]"
                     f"  [dim]·  {len(images)} image{'s' * (len(images) != 1)}[/]")
         if self.marked:
-            top += f"   [b {C.warn}]{len(self.marked)} marked[/]"
+            top += f"   [b {C.warn}]{'VISUAL ' if self.visual else ''}{len(self.marked)} marked[/]"
         if self.tasks:
             now = time.monotonic()
             running = [f"{escape(task)} {_elapsed(now - start)}" for task, start in list(self.tasks.items())[:2]]
@@ -1310,6 +1386,7 @@ class NihilTUI(App):
 
     @on(Input.Changed, "#filter")
     def _filter_changed(self) -> None:
+        self.visual = None  # its rows may be gone
         self._render()
 
     @on(Input.Submitted, "#filter")
@@ -1320,15 +1397,43 @@ class NihilTUI(App):
         name = self._selected("#containers")
         if name is None:
             return
+        self.visual = None
         self.marked ^= {name}
         self._render()
         table = self.query_one("#containers", DataTable)
         table.move_cursor(row=table.cursor_row + 1)
 
+    def action_visual(self) -> None:
+        """v: mark every container from here to the cursor; v again keeps the marks, Esc drops them."""
+        name = self._selected("#containers")
+        if self.visual:
+            self._extend_visual()
+            self.visual = None
+        elif name is not None:
+            self.visual = (name, set(self.marked))
+            self._extend_visual()
+        self._render()
+
+    @on(DataTable.RowHighlighted, "#containers")
+    def _extend_visual(self) -> None:
+        name = self._selected("#containers")
+        if not self.visual or name is None:
+            return
+        anchor, before = self.visual
+        names = [key.value for key in self.query_one("#containers", DataTable).rows]
+        start, end = sorted((names.index(anchor), names.index(name)))
+        marked = before | set(names[start:end + 1])
+        if marked != self.marked:
+            self.marked = marked
+            self._render()
+
     def action_clear(self) -> None:
-        """Esc on the lists: clear the filter first, then the marks."""
+        """Esc on the lists: drop the range selection, else clear the filter, then the marks."""
         box = self.query_one("#filter", Input)
-        if box.value or not box.has_class("hidden"):
+        if self.visual:
+            self.marked = self.visual[1]
+            self.visual = None
+        elif box.value or not box.has_class("hidden"):
             box.value = ""
             box.add_class("hidden")
             if self._view() != "dashboard":
@@ -1463,6 +1568,7 @@ class NihilTUI(App):
 
     def _targets(self) -> List:
         """Marked containers on the list, else the current one."""
+        self._extend_visual()  # the cursor may have moved just before this key
         if self.marked and not isinstance(self.screen, ContainerScreen) and self._view() == "containers":
             return [self.containers[name] for name in sorted(self.marked) if name in self.containers]
         container = self._target_container()
@@ -1477,6 +1583,7 @@ class NihilTUI(App):
         build(targets, [c.name for c in targets])
 
     def _unmark(self) -> None:
+        self.visual = None
         if self.marked:
             self.marked.clear()
             self._render()
@@ -1615,6 +1722,7 @@ class NihilTUI(App):
 
     def on_resize(self, event: events.Resize) -> None:
         if self.is_mounted and self.narrow is not None and (event.size.width < NARROW) != self.narrow:
+            self.visual = None  # the columns are rebuilt, which resets the cursor
             self._set_columns(event.size.width)
             self._render()
 
