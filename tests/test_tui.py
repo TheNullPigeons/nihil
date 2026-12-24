@@ -364,11 +364,12 @@ async def test_vim_keys_move_in_the_lists_and_between_views():
         await pilot.pause()
         assert app.query_one("#filter").value == "jkgGhl" and app._view() == "containers"
         await pilot.press("escape")
-        app.query_one("#sidebar").focus()
-        for key, view in (("G", "images"), ("k", "containers"), ("g", "dashboard"), ("j", "containers")):
-            await pilot.press(key)
-            await pilot.pause()
-            assert app._view() == view, key
+        await pilot.press("1", "3", "2")  # late tab events must not switch back
+        await pilot.pause()
+        assert app._view() == "containers" and app.query_one("#views").active == "nav-containers"
+        await pilot.click("#nav-images")
+        await pilot.pause()
+        assert app._view() == "images" and app.focused.id == "images"  # ready for the list keys
 
 
 @aio
@@ -601,7 +602,7 @@ async def test_filter_narrows_the_lists_and_esc_clears_it():
         await pilot.press("slash", "e", "t", "a")  # typed in the filter: must not run Shell (e)
         await pilot.pause()
         table = app.query_one("#containers")
-        assert plain(table.get_row_at(i)[0] for i in range(table.row_count)) == ["beta"]
+        assert plain(table.get_row_at(i)[1] for i in range(table.row_count)) == ["beta"]
         await pilot.press("enter", "s")  # back on the list, s acts on the filtered row
         await pilot.pause()
         app.run_background.assert_called_once_with(["stop", "beta"])
@@ -621,7 +622,7 @@ async def test_marked_containers_are_handled_together():
         await _settle(pilot)
         await pilot.press("space", "space")  # marks a and b, cursor moves down
         await pilot.pause()
-        assert app.marked == {"a", "b"} and "2 marked" in app.sub_title
+        assert app.marked == {"a", "b"} and "2 marked" in str(app.query_one("#status").render())
         await pilot.press("s")
         await pilot.pause()
         assert [c.args[0] for c in app.run_background.call_args_list] == [["stop", "a"], ["start", "b", "--no-shell"]]
@@ -648,17 +649,17 @@ async def test_v_selects_a_range_that_space_marks():
         table = app.query_one("#containers")
 
         def names():
-            return [plain([table.get_row_at(i)[0]])[0] for i in range(table.row_count)]
+            return ["".join(plain(table.get_row_at(i)[:2])) for i in range(table.row_count)]
 
         await pilot.press("j", "v", "j", "j")
         await pilot.pause()
-        assert app.marked == set() and names() == ["a", "▶ b", "▶ c", "▶ d"] and table.cursor_row == 3
+        assert app.marked == set() and names() == ["  a", "▶ b", "▶ c", "▶ d"] and table.cursor_row == 3
         await pilot.press("k", "k", "up")  # shrinks, then grows on the other side of the anchor
         await pilot.pause()
-        assert names() == ["▶ a", "▶ b", "c", "d"]
+        assert names() == ["▶ a", "▶ b", "  c", "  d"]
         await pilot.press("space")
         await pilot.pause()
-        assert app.marked == {"a", "b"} and app.visual is None and names() == ["✔ a", "✔ b", "c", "d"]
+        assert app.marked == {"a", "b"} and app.visual is None and names() == [" ✔a", " ✔b", "  c", "  d"]
 
         await pilot.press("g", "j", "v", "j", "space")  # partly marked: marks the rest
         assert app.marked == {"a", "b", "c"}
@@ -667,7 +668,7 @@ async def test_v_selects_a_range_that_space_marks():
         for key in ("escape", "v"):  # both drop the selection and leave the marks
             await pilot.press("v", "k", key)
             await pilot.pause()
-            assert app.marked == {"a"} and app.visual is None and names() == ["✔ a", "b", "c", "d"]
+            assert app.marked == {"a"} and app.visual is None and names() == [" ✔a", "  b", "  c", "  d"]
 
         await pilot.press("G", "v", "k", "s")  # an action takes the selection, not the marks
         await pilot.pause()
@@ -705,12 +706,12 @@ async def test_list_shows_usage_and_update_state():
         app.poll_usage()
         await _settle(pilot)
         table = app.query_one("#containers")
-        rows = {plain([table.get_row_at(i)[0]])[0]: plain(table.get_row_at(i)[6:]) for i in range(table.row_count)}
+        rows = {table.get_row_at(i)[1]: plain(table.get_row_at(i)[7:]) for i in range(table.row_count)}
         images = app.query_one("#images")
         image_update = plain([images.get_row_at(0)[5]])[0]
     assert rows["old"] == [" 25.0 %", "300.0 MB", "⬆ upgrade (u)"]
     assert rows["fresh"] == ["  5.0 %", "50.0 MB", "⬆ new image (U)"]
-    assert rows["stopped"][:2] == ["—", "—"]
+    assert rows["stopped"][:2] == ["-", "-"]
     assert image_update == "⬆ available (i)"
     stopped.stats.assert_not_called()
 
@@ -860,19 +861,18 @@ async def test_container_data_and_typed_commands_are_never_read_as_markup(monkey
 
 
 @aio
-async def test_top_bar_and_sidebar_summarise_the_state():
+async def test_status_line_summarises_the_state():
     app = _app([_container("a"), _container("b", "exited")])
     async with app.run_test() as pilot:
         await _settle(pilot)
-        top = str(app.query_one("#topbar").render())
-        assert "1 running" in top and "1 stopped" in top and "1 image" in top
-        assert "1/2" in str(app.query_one("#nav-label-containers").render())
+        top = str(app.query_one("#status").render())
+        assert "1 running, 1 stopped, 1 image" in top and "s start/stop" in top
         await pilot.press("space")
         await pilot.pause()
-        assert "1 marked" in str(app.query_one("#topbar").render())
+        assert "1 marked" in str(app.query_one("#status").render())
         await pilot.press("3")
         await pilot.pause()
-        assert "Images" in str(app.query_one("#view-title").render())
+        assert "t tools" in str(app.query_one("#status").render())
 
 
 def test_since_and_cards():
@@ -885,7 +885,7 @@ def test_since_and_cards():
 
 def test_gauge_colours_by_load():
     assert Text.from_markup(tui.gauge(50, width=10)).plain == "██████████  50.0 %"
-    assert "#22c55e" in tui.gauge(10) and "#f59e0b" in tui.gauge(60) and "#ef4444" in tui.gauge(95)
+    assert tui.C.ok in tui.gauge(10) and tui.C.warn in tui.gauge(60) and tui.C.err in tui.gauge(95)
     assert Text.from_markup(tui.gauge(250, width=4)).plain.startswith("████")  # several cores: capped bar
 
 
@@ -905,7 +905,7 @@ async def test_empty_lists_say_what_to_do():
 
 
 @aio
-async def test_top_bar_shows_running_actions(monkeypatch):
+async def test_status_line_shows_running_actions(monkeypatch):
     import threading
     release = threading.Event()
 
@@ -924,10 +924,10 @@ async def test_top_bar_shows_running_actions(monkeypatch):
         await _settle(pilot)
         app.run_background(["upgrade", "box", "--pull"])
         await pilot.pause(0.3)
-        assert "⟳ upgrade box 0s" in str(app.query_one("#topbar").render())
+        assert "⟳ upgrade box 0s" in str(app.query_one("#status").render())
         release.set()
         await _settle(pilot)
-        assert "⟳" not in str(app.query_one("#topbar").render()) and app.tasks == {}
+        assert "⟳" not in str(app.query_one("#status").render()) and app.tasks == {}
 
 
 @aio
@@ -1069,11 +1069,11 @@ async def test_light_theme_switches_markup_colours_and_is_remembered(tmp_path):
     try:
         async with app.run_test() as pilot:
             await _settle(pilot)
-            assert app.theme == "nihil" and tui.status_markup("running") == "[b #22c55e]● running[/]"
+            assert app.theme == "nihil" and tui.status_markup("running") == "[b #4ebf71]● running[/]"
             await pilot.press("T")
             await pilot.pause()
             assert app.theme == "nihil-light" and "#15803d" in tui.status_markup("running")
-            cell = app.query_one("#containers").get_row_at(0)[1]
+            cell = app.query_one("#containers").get_row_at(0)[2]
             assert "#15803d" in cell  # the table was redrawn with the light colours
         assert (tmp_path / "nht-theme").read_text().strip() == "nihil-light"
         assert tui.saved_theme() == "nihil-light"
@@ -1084,17 +1084,16 @@ async def test_light_theme_switches_markup_colours_and_is_remembered(tmp_path):
 
 
 @aio
-async def test_narrow_terminal_hides_the_sidebar_and_secondary_columns():
+async def test_narrow_terminal_hides_secondary_columns():
     app = _app([_container("box")])
     async with app.run_test(size=(90, 30)) as pilot:
         await _settle(pilot)
         table = app.query_one("#containers")
-        assert [str(c.label) for c in table.columns.values()] == ["Name", "Status", "Image", "VPN", "CPU", "Update"]
-        assert plain(table.get_row_at(0)[:2]) == ["box", "● running"]
-        assert not app.query_one("#sidebar-col").display
+        assert [str(c.label) for c in table.columns.values()] == [" ", "Name", "Status", "Image", "VPN", "CPU", "Update"]
+        assert plain(table.get_row_at(0)[1:3]) == ["box", "● running"]
         await pilot.resize_terminal(150, 30)
         await pilot.pause()
-        assert len(table.columns) == 9 and app.query_one("#sidebar-col").display
+        assert len(table.columns) == 10
 
 
 @pytest.mark.parametrize("port, url", [("6980", "http://127.0.0.1:6980"), ("1@evil.example", None), ("0", None),

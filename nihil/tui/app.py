@@ -18,6 +18,7 @@ import webbrowser
 from types import SimpleNamespace
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -29,10 +30,10 @@ from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Grid, Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen, Screen
-from textual.theme import Theme
+from textual.theme import BUILTIN_THEMES
 from textual.widgets import (
-    Button, Checkbox, ContentSwitcher, DataTable, Footer, Input, Label, ListItem, ListView,
-    RichLog, Select, Static, TabbedContent, TabPane,
+    Button, Checkbox, ContentSwitcher, DataTable, Footer, Header, Input, Label,
+    RichLog, Select, Static, Tab, TabbedContent, TabPane, Tabs,
 )
 
 from nihil import __version__
@@ -91,23 +92,17 @@ def browser_ui_url(container) -> Optional[str]:
 # Colours used in markup. Tables render Rich markup, which knows nothing of Textual's theme
 # variables, so they live here and change with the theme.
 PALETTES = {
-    "nihil": dict(ok="#22c55e", warn="#f59e0b", err="#ef4444", accent="#22d3ee", muted="#64748b",
-                  track="#1e293b", mem="#a78bfa", fg="#e2e8f0", ink="#070b16"),
-    "nihil-light": dict(ok="#15803d", warn="#b45309", err="#b91c1c", accent="#0e7490", muted="#64748b",
-                        track="#e2e8f0", mem="#7c3aed", fg="#0f172a", ink="#ffffff"),
+    "nihil": dict(ok="#4ebf71", warn="#ffa62b", err="#e0607e", accent="#57a5e2", muted="#949494",
+                  track="#3a3a3a", mem="#b48ead", fg="#e0e0e0", ink="#121212"),
+    "nihil-light": dict(ok="#15803d", warn="#a04a00", err="#b91c1c", accent="#004578", muted="#5c5c5c",
+                        track="#bdbdbd", mem="#7c3aed", fg="#1f1f1f", ink="#ffffff"),
 }
 C = SimpleNamespace(**PALETTES["nihil"])
-# Colours of TheNullPigeons site: near-black blue background, blue primary, cyan accent.
-THEMES = [
-    Theme(name="nihil", primary="#2563eb", secondary="#22d3ee", accent="#22d3ee", foreground="#e2e8f0",
-          background="#070b16", surface="#0d1424", panel="#121c33", success="#22c55e", warning="#f59e0b",
-          error="#ef4444", dark=True),
-    Theme(name="nihil-light", primary="#2563eb", secondary="#0e7490", accent="#0e7490", foreground="#0f172a",
-          background="#f8fafc", surface="#ffffff", panel="#e2e8f0", success="#15803d", warning="#b45309",
-          error="#b91c1c", dark=False),
-]
+# Same look as nihil-history: Textual's stock themes, under the names saved in THEME_FILE.
+THEMES = [replace(BUILTIN_THEMES["textual-dark"], name="nihil"),
+          replace(BUILTIN_THEMES["textual-light"], name="nihil-light")]
 THEME_FILE = NIHIL_HOME / "nht-theme"
-NONE = "[dim]—[/]"
+NONE = "[dim]-[/]"
 
 
 def saved_theme() -> str:
@@ -135,7 +130,7 @@ def container_row(manager, container) -> List[str]:
     url = browser_ui_url(container)
     vpn = vpn_label(container)
     return [
-        f"[b]{escape(container.name)}[/]",
+        escape(container.name),
         status_markup(container.status),
         escape(manager.short_image_name(container.attrs.get("Config", {}).get("Image", "?"))),
         _network(container),
@@ -605,7 +600,7 @@ class ContainerScreen(Screen):
         self.history = {"cpu": deque(maxlen=HISTORY), "mem_pct": deque(maxlen=HISTORY)}
 
     def compose(self) -> ComposeResult:
-        yield Static(id="topbar")
+        yield Header()
         yield Static(id="hero")
         with Horizontal(id="actions"):
             for key, label in (("e", "Shell"), ("s", "Start/Stop"), ("r", "Restart"), ("u", "Upgrade"),
@@ -637,7 +632,7 @@ class ContainerScreen(Screen):
                     yield Button("+ Add entry", id="hosts-add", variant="primary", compact=True)
                     yield Button("Remove selected", id="hosts-del", variant="error", compact=True)
                     yield Label("[dim]/etc/hosts of the container, kept across nihil stop/start[/]")
-                yield DataTable(id="hosts-table", cursor_type="row", zebra_stripes=True)
+                yield DataTable(id="hosts-table", cursor_type="row")
             with TabPane("VPN", id="vpn"):
                 with Horizontal(classes="tab-actions"):
                     yield Button("Connect configured VPN", id="vpn-managed", compact=True)
@@ -649,8 +644,7 @@ class ContainerScreen(Screen):
         yield Footer()
 
     def on_mount(self) -> None:
-        self.query_one("#topbar", Static).update(
-            f"[b {C.accent}]◆ nihil[/] [dim]›[/] [b]{escape(self.container.name)}[/]   [dim]Esc back[/]")
+        self.sub_title = clean(self.container.name)
         self.query_one("#env", DataTable).add_columns("KEY", "VALUE", "SET BY")
         self.query_one("#mounts-table", DataTable).add_columns("TYPE", "SOURCE", "DESTINATION", "MODE")
         self.query_one("#hosts-table", DataTable).add_columns("ADDRESS", "NAMES")
@@ -886,15 +880,14 @@ class ToolsScreen(Screen):
         self.rows: List[List[str]] = []
 
     def compose(self) -> ComposeResult:
-        yield Static(id="topbar")
+        yield Header()
         yield Static("[dim]Reading the tools manifest from the image…[/]", id="tools-title", classes="view-title")
         yield Input(placeholder="filter by name, command, category or description", id="tools-filter", compact=True)
-        yield DataTable(id="tools-table", cursor_type="row", zebra_stripes=True)
+        yield DataTable(id="tools-table", cursor_type="row")
         yield Footer()
 
     def on_mount(self) -> None:
-        name = escape(self.app.manager.short_image_name(self.ref))
-        self.query_one("#topbar", Static).update(f"[b {C.accent}]◆ nihil[/] [dim]›[/] [b]{name}[/] [dim]› tools   Esc back[/]")
+        self.sub_title = f"{clean(self.app.manager.short_image_name(self.ref))} tools"
         self.query_one("#tools-table", DataTable).add_columns("Tool", "Command", "Category", "Description")
         self.query_one("#tools-table", DataTable).focus()
         self.load()
@@ -934,34 +927,24 @@ class ToolsScreen(Screen):
 
 # ----- main app ----------------------------------------------------------------
 
-CONTAINER_COLUMNS = ["Name", "Status", "Image", "Network", "VPN", "Browser UI", "CPU", "Memory", "Update"]
-NARROW = 110  # below this many columns: no sidebar, fewer table columns, one card per row
+CONTAINER_COLUMNS = [" ", "Name", "Status", "Image", "Network", "VPN", "Browser UI", "CPU", "Memory", "Update"]
+NARROW = 110  # below this many columns: fewer table columns, one card per row
 NARROW_HIDDEN = {"Network", "Browser UI", "Memory"}
 
 
 class NihilTUI(App):
-    TITLE = "nht"
+    TITLE = "nihil"
+    SUB_TITLE = "Containers, images, and tools"
     ENABLE_COMMAND_PALETTE = False
     HORIZONTAL_BREAKPOINTS = [(0, "-narrow"), (NARROW, "-wide")]
     CSS = """
-    #topbar { height: 1; padding: 0 1; background: $panel; }
-    #body { height: 1fr; }
-    #sidebar-col { width: 26; background: $surface; border-right: tall $panel; }
-    #sidebar { height: auto; background: $surface; padding-top: 1; }
-    #sidebar > ListItem { padding: 0 1; height: 1; background: $surface; }
-    #sidebar > ListItem.-highlight { background: $primary 40%; }
-    #sidebar-help { dock: bottom; height: auto; padding: 1 2; color: $text-muted; }
-    #main-col, #main { width: 1fr; }
+    #status { height: 1; margin-left: 1; color: $text-muted; }
+    #main { width: 1fr; }
     /* Bounded heights: a table taller than the screen would hide its last rows instead of scrolling. */
-    #main, #pages, #pages ContentSwitcher, #pages TabPane, #pages DataTable, #tools-table { height: 1fr; }
-    #main.empty { height: auto; }
-    .view-title { height: 1; padding: 0 1; margin-top: 1; }
-    .view-hints { height: 1; padding: 0 1; margin-bottom: 1; color: $text-muted; }
-    DataTable { background: $background; }
-    #main > DataTable { margin: 0 1; }
-    DataTable > .datatable--header { background: $background; color: $text-muted; text-style: bold; }
-    DataTable > .datatable--even-row { background: $surface 60%; }
-    #filter { margin: 0 1; }
+    #main, #pages, #pages ContentSwitcher, #pages TabPane, DataTable { height: 1fr; }
+    #main.empty, #main.empty > DataTable { height: auto; }
+    .view-title { height: 1; padding: 0 1; color: $text-muted; }
+    #filter { border: solid $accent; }
     #filter.hidden { display: none; }
     #dashboard { padding: 0 1; }
     #tiles { grid-size: 3; grid-gutter: 1 2; height: auto; padding: 0 1; }
@@ -975,14 +958,13 @@ class NihilTUI(App):
     #actions { height: auto; padding: 1 2; }
     #actions Button { margin-right: 2; }
     #cards, #stat-cards { grid-size: 2; grid-gutter: 1 2; height: auto; padding: 1 1; }
-    .-narrow #sidebar-col, .-narrow #actions { display: none; }
+    .-narrow #actions { display: none; }
     .-narrow #cards, .-narrow #stat-cards, .-narrow #dash-cards { grid-size: 1; }
     .-narrow #help-cards { layout: vertical; }
     .dialog { max-width: 96%; }
     #stats-text { padding: 1 2 0 2; }
-    #tools-filter { margin: 0 2 1 2; background: $panel; }
+    #tools-filter { margin: 0 1 1 1; background: $panel; }
     #log-filter { margin: 1 1; background: $panel; }
-    #tools-table { margin: 0 1; }
     .tab-actions { height: auto; padding: 1 1 0 1; }
     .tab-actions Button { margin-right: 2; }
     .tab-actions Label { padding-left: 1; }
@@ -990,17 +972,17 @@ class NihilTUI(App):
     .card { height: auto; border: round $panel-lighten-2; border-title-color: $accent; border-title-style: bold;
             padding: 0 1; }
     #graphs { margin-top: 1; }
-    .dialog { width: 90; height: auto; max-height: 90%; border: round $accent; background: $surface; padding: 1 2; }
+    .dialog { width: 90; height: auto; max-height: 90%; border: round $accent; background: $panel; padding: 1 2; }
     .dialog.help { width: 104; }
     .dialog.confirm { width: 70; border: round $warning; }
     .dialog-title { margin-bottom: 1; }
     .form Label { color: $text-muted; margin-top: 1; }
     .form .dialog-title { color: $text; margin-top: 0; }
-    .form Input, .form Select { background: $panel; }
+    .form Input, .form Select { background: $surface; }
     .fields { grid-size: 2; grid-gutter: 0 2; height: auto; }
     .fields > Vertical { height: auto; }
     .checks { height: auto; margin-top: 1; }
-    .checks Checkbox { margin-right: 3; background: $surface; }
+    .checks Checkbox { margin-right: 3; background: $panel; }
     .buttons { height: auto; margin-top: 1; }
     .buttons Button { margin-right: 2; }
     #help-cards { height: auto; }
@@ -1072,39 +1054,29 @@ class NihilTUI(App):
         self.tools_cache: Dict[str, dict] = {}  # image ref -> tools.json
         self.narrow: Optional[bool] = None  # set from the terminal width once the table exists
 
-    VIEWS = {  # view -> (title, hints shown under it)
-        "dashboard": ("Dashboard", "1 2 3 switch view · D doctor · a activity · ? all keys"),
-        "containers": ("Containers", "Enter open · e shell · s start/stop · n new · Space mark · / filter · ? all keys"),
-        "images": ("Images", "t tools · i install / update · x uninstall · / filter · ? all keys"),
+    VIEWS = {  # view -> keys listed in the status line
+        "dashboard": "h/l tabs, 1/2/3 switch, D doctor, a activity, ? help, q quit",
+        "containers": "h/l tabs, Enter open, e shell, s start/stop, n new, v select, Space mark, / filter, ? help, q quit",
+        "images": "h/l tabs, t tools, i install/update, x uninstall, / filter, ? help, q quit",
     }
 
     def compose(self) -> ComposeResult:
-        yield Static(id="topbar")
-        with Horizontal(id="body"):
-            with Vertical(id="sidebar-col"):
-                yield ListView(
-                    ListItem(Label(id="nav-label-dashboard"), id="nav-dashboard"),
-                    ListItem(Label(id="nav-label-containers"), id="nav-containers"),
-                    ListItem(Label(id="nav-label-images"), id="nav-images"),
-                    id="sidebar",
-                )
-                yield Static("? help  ·  q quit\na activity", id="sidebar-help")
-            with Vertical(id="main-col"):
-                yield Static(id="view-title", classes="view-title")
-                yield Static(id="view-hints", classes="view-hints")
-                yield Input(placeholder="filter by name or image (Enter: back to the list, Esc: clear)",
-                            id="filter", classes="hidden")
-                with ContentSwitcher(initial="containers", id="main"):
-                    with VerticalScroll(id="dashboard"):
-                        with Grid(id="tiles"):
-                            for tile in ("running", "images", "updates"):
-                                yield Static(id=f"tile-{tile}", classes="tile")
-                        with Grid(id="dash-cards"):
-                            yield Static(id="dash-containers", classes="card")
-                            yield Static(id="dash-system", classes="card")
-                    yield DataTable(id="containers", cursor_type="row", zebra_stripes=True)
-                    yield DataTable(id="images", cursor_type="row", zebra_stripes=True)
-                yield Static(id="empty", classes="hidden")
+        yield Header()
+        yield Static("Loading...", id="status")
+        yield Input(placeholder="filter by name or image (Enter: back to the list, Esc: clear)",
+                    id="filter", classes="hidden")
+        yield Tabs(*(Tab(view.capitalize(), id=f"nav-{view}") for view in self.VIEWS), active="nav-containers", id="views")
+        with ContentSwitcher(initial="containers", id="main"):
+            with VerticalScroll(id="dashboard"):
+                with Grid(id="tiles"):
+                    for tile in ("running", "images", "updates"):
+                        yield Static(id=f"tile-{tile}", classes="tile")
+                with Grid(id="dash-cards"):
+                    yield Static(id="dash-containers", classes="card")
+                    yield Static(id="dash-system", classes="card")
+            yield DataTable(id="containers", cursor_type="row")
+            yield DataTable(id="images", cursor_type="row")
+        yield Static(id="empty", classes="hidden")
         yield RichLog(id="activity", highlight=False, markup=True, wrap=True, max_lines=2000, classes="hidden")
         yield Footer()
 
@@ -1119,7 +1091,6 @@ class NihilTUI(App):
         activity.border_title = "Activity"
         activity.border_subtitle = "a to hide"
         activity.write("[dim]Output of the actions run from nht.[/]")
-        self.query_one("#sidebar", ListView).index = 1
         self.query_one("#containers", DataTable).focus()
         self.action_refresh()
         self.check_updates()
@@ -1132,7 +1103,7 @@ class NihilTUI(App):
     def action_view(self, view: str) -> None:
         if isinstance(self.screen, ContainerScreen):
             return
-        self.query_one("#sidebar", ListView).index = ["dashboard", "containers", "images"].index(view)
+        self.query_one("#views", Tabs).active = f"nav-{view}"
         self.query_one("#main", ContentSwitcher).current = view
         self.query_one(f"#{view}").focus()
         self.refresh_bindings()
@@ -1140,7 +1111,7 @@ class NihilTUI(App):
 
     def _vi_target(self):
         """What j/k/g/G move: the focused list or scroll area, else the main one of the page."""
-        if isinstance(self.focused, (DataTable, ListView, RichLog, VerticalScroll)):
+        if isinstance(self.focused, (DataTable, RichLog, VerticalScroll)):
             return self.focused
         if isinstance(self.screen, ContainerScreen):
             pane = self.screen.query_one("#pages", TabbedContent).active_pane
@@ -1152,12 +1123,12 @@ class NihilTUI(App):
     def action_vi_down(self) -> None:
         target = self._vi_target()
         target.focus()
-        target.action_cursor_down() if isinstance(target, (DataTable, ListView)) else target.action_scroll_down()
+        target.action_cursor_down() if isinstance(target, DataTable) else target.action_scroll_down()
 
     def action_vi_up(self) -> None:
         target = self._vi_target()
         target.focus()
-        target.action_cursor_up() if isinstance(target, (DataTable, ListView)) else target.action_scroll_up()
+        target.action_cursor_up() if isinstance(target, DataTable) else target.action_scroll_up()
 
     def action_vi_top(self) -> None:
         self._vi_edge(bottom=False)
@@ -1168,9 +1139,7 @@ class NihilTUI(App):
     def _vi_edge(self, bottom: bool) -> None:
         target = self._vi_target()
         target.focus()
-        if isinstance(target, ListView):
-            target.index = len(target) - 1 if bottom else 0
-        elif isinstance(target, DataTable):  # its scroll_home / scroll_end move sideways
+        if isinstance(target, DataTable):  # its scroll_home / scroll_end move sideways
             target.action_scroll_bottom() if bottom else target.action_scroll_top()
         else:
             target.action_scroll_end() if bottom else target.action_scroll_home()
@@ -1190,12 +1159,11 @@ class NihilTUI(App):
         views = list(self.VIEWS)
         self.action_view(views[(views.index(self._view()) + step) % len(views)])
 
-    @on(ListView.Highlighted, "#sidebar")
-    def _nav(self, event: ListView.Highlighted) -> None:
-        if event.item is not None and event.item.id:
-            self.query_one("#main", ContentSwitcher).current = event.item.id.removeprefix("nav-")
-            self.refresh_bindings()
-            self._chrome()
+    @on(Tabs.TabActivated, "#views")
+    def _nav(self) -> None:
+        view = self.query_one("#views", Tabs).active.removeprefix("nav-")  # the event may be older than the last switch
+        if view != self._view():
+            self.action_view(view)
 
     def _view(self) -> str:
         return self.query_one("#main", ContentSwitcher).current or "containers"
@@ -1270,10 +1238,9 @@ class NihilTUI(App):
                     self._update_cell(container, current.get(container.name))]
             if needle and needle not in f"{container.name} {row[2]}".lower():
                 continue
-            if container.name in self.marked:
-                row[0] = f"[b {C.warn}]✔ {escape(container.name)}[/]"
-            if container.name in selected:
-                row[0] = f"[b {C.accent}]▶[/] {row[0]}"
+            marker = f"[b {C.accent}]▶[/]" if container.name in selected else " "
+            marker += f"[b {C.warn}]✔[/]" if container.name in self.marked else " "
+            row.insert(0, marker)
             rows.append((container.name, row))
         keep = [i for i, column in enumerate(CONTAINER_COLUMNS) if not (self.narrow and column in NARROW_HIDDEN)]
         self._fill(self.query_one("#containers", DataTable), [(key, [row[i] for i in keep]) for key, row in rows])
@@ -1285,7 +1252,7 @@ class NihilTUI(App):
             ref = image.tags[0] if image.tags else image.id
             self.image_rows[ref] = (ref, variant)
             update = self.updates.get(ref, "unchecked") if variant else "untracked"
-            rows.append((ref, [f"[b]{escape(self._image_name(image))}[/]", variant or NONE, f"[{C.ok}]● installed[/]",
+            rows.append((ref, [escape(self._image_name(image)), variant or NONE, f"[{C.ok}]● installed[/]",
                                _size(image.attrs.get("Size", 0)), escape(", ".join(usage.get(image.id, []))) or NONE,
                                {True: f"[{C.warn}]⬆ available (i)[/]", False: f"[{C.ok}]✓ up to date[/]", None: "[dim]?[/]",
                                 "untracked": NONE}.get(update, "[dim]checking…[/]")]))
@@ -1354,37 +1321,27 @@ class NihilTUI(App):
         self.call_from_thread(self._render)
 
     def _update_title(self) -> None:
-        marks = f" · {len(self.marked)} marked" if self.marked else ""
-        self.sub_title = f"nihil {__version__}{marks}"
         self._chrome()
 
     def _chrome(self) -> None:
-        """Top bar, sidebar counters and the title of the current view."""
+        """The status line: what is loaded, what is selected or running, then the keys of the view."""
         containers, images = self._data[0], self._data[1]
         running = sum(c.status == "running" for c in containers)
-        top = f"[b {C.accent}]◆ nihil[/] [dim]nht {__version__}[/]"
-        if containers or images:
-            top += (f"   [{C.ok}]● {running} running[/]  [{C.muted}]○ {len(containers) - running} stopped[/]"
-                    f"  [dim]·  {len(images)} image{'s' * (len(images) != 1)}[/]")
+        needle = self.query_one("#filter", Input).value.strip()
+        parts = [f"{running} running, {len(containers) - running} stopped, {len(images)} image{'s' * (len(images) != 1)}"]
         if self.visual:
-            top += f"   [b {C.accent}]VISUAL {len(self._painted)} selected[/]"
+            parts.append(f"[b {C.accent}]VISUAL {len(self._painted)} selected[/]")
         if self.marked:
-            top += f"   [b {C.warn}]{len(self.marked)} marked[/]"
+            parts.append(f"[b {C.warn}]{len(self.marked)} marked[/]")
         if self.tasks:
             now = time.monotonic()
-            running = [f"{escape(task)} {_elapsed(now - start)}" for task, start in list(self.tasks.items())[:2]]
-            shown = ", ".join(running) + (f" +{len(self.tasks) - 2}" if len(self.tasks) > 2 else "")
-            top += f"   [b {C.warn}]⟳ {shown}[/]"
-        self.query_one("#topbar", Static).update(top)
-        counts = {"dashboard": "", "containers": f"{running}/{len(containers)}", "images": str(len(images))}
-        icons = {"dashboard": "◈", "containers": "▣", "images": "◇"}
-        for view, (title, _hints) in self.VIEWS.items():
-            self.query_one(f"#nav-label-{view}", Label).update(f"{icons[view]} {title:<13}[dim]{counts[view]:>5}[/]")
-        title, hints = self.VIEWS[self._view()]
-        needle = self.query_one("#filter", Input).value.strip()
-        extra = f"   [{C.warn}]filter: {escape(needle)}[/]" if needle else ""
-        self.query_one("#view-title", Static).update(f"[b]{title}[/]{extra}")
-        self.query_one("#view-hints", Static).update(hints)
+            tasks = [f"{escape(task)} {_elapsed(now - start)}" for task, start in list(self.tasks.items())[:2]]
+            shown = ", ".join(tasks) + (f" +{len(self.tasks) - 2}" if len(self.tasks) > 2 else "")
+            parts.append(f"[b {C.warn}]⟳ {shown}[/]")
+        if needle:
+            parts.append(f"[{C.warn}]filter: {escape(needle)}[/]")
+        parts.append(f"Keys: {self.VIEWS[self._view()]}")
+        self.query_one("#status", Static).update(" | ".join(parts))
         self._empty_state(needle)
 
     # ----- filter and marks -----------------------------------------------------------
