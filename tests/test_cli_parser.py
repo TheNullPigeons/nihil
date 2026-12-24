@@ -285,3 +285,12 @@ def test_allow_tool_failures_is_opt_in(command):
     parser = create_parser()
     assert parser.parse_args(command).allow_tool_failures is False
     assert parser.parse_args([*command, "--allow-tool-failures"]).allow_tool_failures is True
+
+
+def test_tui_command_opens_nht(monkeypatch):
+    from nihil.cli.controller import NihilController
+    import nihil.tui.app as tui
+    monkeypatch.setattr(tui, "main", lambda: 7)
+    controller = NihilController.__new__(NihilController)
+    controller.parser = create_parser()
+    assert controller.run(["tui"]) == 7

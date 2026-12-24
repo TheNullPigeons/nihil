@@ -244,7 +244,7 @@ class NihilController:
         parsed_args = self.parser.parse_args(args)
         should_show_banner = (
             parsed_args.command is not None and
-            parsed_args.command not in ["version", "completion", "config", "exec"] and
+            parsed_args.command not in ["version", "completion", "config", "exec", "tui"] and
             not (parsed_args.command == "start" and not getattr(parsed_args, "verbose", False)) and
             not (parsed_args.command == "doctor" and (parsed_args.report == "-" or parsed_args.json))
         )
@@ -256,6 +256,9 @@ class NihilController:
         if parsed_args.command == "version":
             print(f"Nihil version {__version__}")
             return 0
+        if parsed_args.command == "tui":
+            from nihil.tui.app import main as tui_main
+            return tui_main()
         if parsed_args.command == "doctor":
             doctor = NihilDoctor(formatter=self.formatter, manager_factory=self._configured_manager)
             if parsed_args.json:

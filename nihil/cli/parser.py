@@ -222,6 +222,7 @@ def create_parser() -> argparse.ArgumentParser:
     image_build.add_argument("--web", action="store_true", help="Configure and follow the GitHub Actions build in a local browser page")
     image_build.add_argument("--allow-tool-failures", action="store_true", help="Continue after non-core tool failures and keep a report in the image")
     subparsers.add_parser("version", help="Display Nihil version")
+    subparsers.add_parser("tui", help="Open the terminal interface (same as nht)")
 
     doctor_parser = subparsers.add_parser("doctor", help="Run diagnostics checks (Docker, image, environment)")
     doctor_output = doctor_parser.add_mutually_exclusive_group()
