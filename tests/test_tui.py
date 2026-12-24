@@ -406,6 +406,39 @@ async def test_vim_keys_on_the_container_page_and_under_a_dialog():
 
 
 @aio
+async def test_long_tables_scroll_instead_of_running_under_the_footer():
+    box = _container("c00", env=[f"VAR{i}=x" for i in range(60)])
+    box.exec_run.return_value = (0, "".join(f"10.0.0.{i} h{i}\n" for i in range(60)).encode())
+    app = _app([box] + [_container(f"c{i:02}") for i in range(1, 30)])
+    app.manager.get_tools_manifest.return_value = {"core_tools": [{"name": f"t{i}"} for i in range(60)]}
+    async with app.run_test(size=(140, 32)) as pilot:
+        def fits(selector):
+            table = app.screen.query_one(selector)
+            return table.max_scroll_y > 0 and table.region.bottom <= app.screen.query_one("Footer").region.y
+
+        await _settle(pilot)
+        assert fits("#containers")
+        await pilot.press("3", "t")
+        await _settle(pilot)
+        assert fits("#tools-table")
+        await pilot.press("escape", "2", "enter")
+        await _settle(pilot)
+        app.screen.query_one("#log").write("\n".join("x" * 60))
+        for tab, selector in (("environment", "#env"), ("logs", "#log"), ("hosts", "#hosts-table")):
+            app.screen.query_one("#pages").active = tab
+            await _settle(pilot)
+            assert fits(selector), tab
+
+
+@aio
+async def test_empty_message_stays_right_under_the_list_header():
+    app = _app([])
+    async with app.run_test(size=(140, 32)) as pilot:
+        await _settle(pilot)
+        assert app.query_one("#empty").region.y < 12
+
+
+@aio
 async def test_help_lists_every_binding():
     app = _app([_container("box")])
     async with app.run_test() as pilot:

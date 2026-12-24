@@ -952,6 +952,9 @@ class NihilTUI(App):
     #sidebar > ListItem.-highlight { background: $primary 40%; }
     #sidebar-help { dock: bottom; height: auto; padding: 1 2; color: $text-muted; }
     #main-col, #main { width: 1fr; }
+    /* Bounded heights: a table taller than the screen would hide its last rows instead of scrolling. */
+    #main, #pages, #pages ContentSwitcher, #pages TabPane, #pages DataTable, #tools-table { height: 1fr; }
+    #main.empty { height: auto; }
     .view-title { height: 1; padding: 0 1; margin-top: 1; }
     .view-hints { height: 1; padding: 0 1; margin-bottom: 1; color: $text-muted; }
     DataTable { background: $background; }
@@ -1309,6 +1312,7 @@ class NihilTUI(App):
                            "or run [b]nihil start <name>[/] in a terminal.")
         empty.update(message)
         empty.set_class(not message, "hidden")
+        self.query_one("#main").set_class(bool(message), "empty")  # the message goes right under the header
 
     @staticmethod
     def _cpu_cell(cpu: float) -> str:
