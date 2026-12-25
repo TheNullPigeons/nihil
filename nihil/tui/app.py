@@ -26,7 +26,8 @@ from typing import Dict, Iterable, Iterator, List, Optional, Union
 
 from rich.ansi import AnsiDecoder
 from rich.markup import escape as markup_escape
-from rich.text import Text
+from rich.style import Style
+from rich.text import Span, Text
 from textual import events, on, work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
@@ -63,6 +64,48 @@ SGR = re.compile(r"(\x1b\[[0-9;]*m)")  # colours and text styles, the only seque
 OSC = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()][0-9A-Z]")
 # fzf key bindings loaded by a zsh without a keyboard (images built before their zshrc checked for one).
 ZLE_NOISE = "(eval):1: can't change option: zle"
+# $1 is the container, $2 the typed command, $3 TYPED_ZSH. An image without zsh has no aliases or prompt, but it runs.
+TYPED_SCRIPT = r"""
+if command -v zsh >/dev/null; then
+    set -- zsh -ic "$3" zsh "$2"
+else
+    printf '%s > %s\n' "$1" "$2"
+    set -- sh -c "$2"
+fi
+exec setsid -w "$@" </dev/null >/dev/tty 2>&1
+"""
+# Prints the prompt and the command $1, then runs it. zsh-syntax-highlighting normally colours what is being typed:
+# here it gets the command in the variables of the line editor, and lists "start end style" in region_highlight.
+TYPED_ZSH = r"""
+print -nP -- "$PROMPT"
+() {
+    local BUFFER=$1 WIDGET= spec part style last
+    local -a region_highlight styles
+    local -i CURSOR=$#1 PENDING=0 KEYS_QUEUED_COUNT=0 i
+    (( $+functions[_zsh_highlight] )) && _zsh_highlight 2>/dev/null
+    emulate -L zsh
+    for spec in $region_highlight; do
+        for (( i = ${spec[(w)1]} + 1; i <= ${spec[(w)2]}; i++ )); do styles[i]+=,${spec[(w)3]}; done
+    done
+    for (( i = 1; i <= $#BUFFER; i++ )); do
+        style=
+        for part in ${(s:,:)styles[i]}; do
+            case $part in
+                fg=*) style+="%F{${part#fg=}}" ;;
+                bg=*) style+="%K{${part#bg=}}" ;;
+                bold) style+=%B ;;
+                underline) style+=%U ;;
+                standout) style+=%S ;;
+            esac
+        done
+        [[ $style == $last ]] || print -nP -- "%b%u%s%f%k$style"
+        last=$style
+        print -rn -- "$BUFFER[i]"
+    done
+    print -P -- "%b%u%s%f%k"
+} "$1"
+eval "$1"
+"""
 PTY_SIZE = (40, 120)  # rows, columns
 
 
@@ -82,17 +125,28 @@ def colour_codes_only(line: str) -> str:
     return "".join(part if SGR.fullmatch(part) else clean(part) for part in SGR.split(OSC.sub("", line)))
 
 
+def decode_colours(decoder: AnsiDecoder, line: str) -> Text:
+    """A line of terminal output as Text. "Default" colours mean those of the panel, not the terminal's black."""
+    def own(color):
+        return None if color is None or color.is_default else color
+
+    text = decoder.decode_line(colour_codes_only(line))
+    text.spans = [Span(start, end, style.without_color + Style(color=own(style.color), bgcolor=own(style.bgcolor)))
+                  for start, end, style in text.spans]
+    return text
+
+
 def exec_on_tty(argv: List[str]) -> List[str]:
     """`exec NAME -- zsh -ic COMMAND` for a terminal nobody can type in.
 
     The command sees a terminal, so it uses colours, but its input is empty and it has no /dev/tty: one that
     asks for a password or a key fails at once instead of waiting forever.
+    The container prints its own prompt first, as in its shell.
     Its outputs are write-only, since `less` reads keys from its error output when it has nothing else.
     """
-    name, command = argv[1], argv[3:]
-    run = ('command -v zsh >/dev/null || set -- sh -c "$3"\n'  # an image without zsh: no aliases, but it runs
-           'exec setsid -w "$@" </dev/null >/dev/tty 2>&1')
-    return ["exec", name, "-e", "PAGER=cat", "-e", "GIT_PAGER=cat", "--", "sh", "-c", run, "sh", *command]
+    name, command = argv[1], argv[-1]
+    return ["exec", name, "-e", "PAGER=cat", "-e", "GIT_PAGER=cat", "--", "sh", "-c", TYPED_SCRIPT, "sh", name, command,
+            TYPED_ZSH]
 
 
 def pty_lines(fd: int) -> Iterator[str]:
@@ -1577,15 +1631,18 @@ class NihilTUI(App):
 
         A command typed with ':' gets a pseudo-terminal, to keep its colours.
         """
-        label = f"nihil {shlex.join(argv)}"
-        task = " ".join(argv[:2]) if argv[0] != "exec" else f"exec {argv[1]}"
+        typed = argv[0] == "exec"  # with ':'
+        on_tty = typed and hasattr(os, "openpty")
+        label = f"{argv[1]} > {argv[-1]}" if typed else f"nihil {shlex.join(argv)}"
+        task = " ".join(argv[:2])
         self.call_from_thread(self._track_task, task, True)
         self.call_from_thread(self._activity_visible, True)
-        self.call_from_thread(self._activity_write, f"[b cyan]$ {escape(label)}[/]")
+        if not on_tty:  # there, the container prints its prompt and the command
+            self.call_from_thread(self._activity_write, f"[b cyan]$ {escape(label)}[/]")
         # Unbuffered: a piped Python child otherwise holds its output until it exits.
         env = {**os.environ, "NO_COLOR": "1", "TERM": "dumb", "COLUMNS": "120", "PYTHONUNBUFFERED": "1"}
         try:
-            if argv[0] == "exec" and hasattr(os, "openpty"):
+            if on_tty:
                 code = self._run_on_tty(argv, env)
             else:
                 proc = subprocess.Popen(NIHIL_CMD + argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -1606,7 +1663,7 @@ class NihilTUI(App):
     def _activity_stream(self, lines: Iterable[str]) -> None:
         decoder = AnsiDecoder()  # one for all the lines: a colour can span several
         for line in lines:
-            self.call_from_thread(self._activity_write, decoder.decode_line(colour_codes_only(line)))
+            self.call_from_thread(self._activity_write, decode_colours(decoder, line))
 
     def _run_on_tty(self, argv: List[str], env: Dict[str, str]) -> int:
         import termios  # not on Windows

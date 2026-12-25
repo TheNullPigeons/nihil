@@ -478,6 +478,7 @@ async def test_command_output_shows_on_the_container_page(monkeypatch):
             if "uid=0(root)" in text:
                 break
             await pilot.pause(0.05)
+        assert "zsh" not in text  # how it runs is not shown
         assert text.count("uid=0(root)") == 1 and panel.region.height > 3
         assert panel.region.bottom <= app.screen.query_one("Footer").region.y
         return panel
@@ -1225,6 +1226,13 @@ def test_colour_codes_only_keeps_colours_and_nothing_else():
     assert "\x1b]" not in keep("\x1b\x1b]0;x\x07]52;c;aGk=\x07")  # no sequence rebuilt from the pieces
 
 
+def test_default_colours_are_those_of_the_panel():
+    text = tui.decode_colours(tui.AnsiDecoder(), "\x1b[1;31;44ma\x1b[39;49mb")
+    first, second = (span.style for span in text.spans)
+    assert first.bold and first.color.number == 1 and first.bgcolor.number == 4
+    assert second.bold and second.color is None and second.bgcolor is None
+
+
 @aio
 async def test_typed_command_keeps_its_colours_and_cannot_wait_for_input(monkeypatch):
     """Runs a real command on the pseudo-terminal, without Docker."""
@@ -1238,6 +1246,6 @@ async def test_typed_command_keeps_its_colours_and_cannot_wait_for_input(monkeyp
         await _settle(pilot)
         app.run_background(["exec", "box", "--", "sh", "-c", script])
         await _settle(pilot)
-        lines = list(app.activity_lines)[2:]
+        lines = list(app.activity_lines)[1:]
     assert [line.plain for line in lines] == ["red", "still [b]plain", "no input", "no tty", "last"]
     assert lines[0].spans[0].style.color.number == 1 and lines[1].spans[0].style.color.number == 1
