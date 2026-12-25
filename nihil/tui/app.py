@@ -49,6 +49,7 @@ REFRESH_SECONDS = 3
 STATS_SECONDS = 2
 LIST_STATS_SECONDS = 5
 HISTORY = 90  # stats samples kept for the graphs (3 min at STATS_SECONDS)
+ACTIVITY_LINES = 2000
 LOG_LINES = 5000
 NIHIL_CMD = [sys.executable, "-c", "from nihil.cli.controller import main; raise SystemExit(main())"]
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
@@ -585,6 +586,26 @@ class HelpScreen(ModalScreen[None]):
                             yield widget
 
 
+class ActivityPanel(RichLog):
+    """Output of the actions run from nht: the same on the main screen and on a container page."""
+
+    def __init__(self) -> None:
+        super().__init__(id="activity", highlight=False, markup=True, wrap=True, max_lines=ACTIVITY_LINES,
+                         classes="hidden")
+        self.border_title = "Activity"
+        self.border_subtitle = "a to hide"
+
+    def on_mount(self) -> None:
+        self.set_class(not self.app.activity_shown, "hidden")
+        for line in self.app.activity_lines:
+            self.write(line)
+        self.app.activity_panels.append(self)
+
+    def on_unmount(self) -> None:
+        if self in self.app.activity_panels:
+            self.app.activity_panels.remove(self)
+
+
 # ----- container page ----------------------------------------------------------
 
 class ContainerScreen(Screen):
@@ -642,6 +663,7 @@ class ContainerScreen(Screen):
                 with VerticalScroll():
                     yield Static("[dim]VPN state is shown while the container runs.[/]", id="vpn-text", classes="card")
                     yield Static(id="vpn-log", classes="card")
+        yield ActivityPanel()
         yield Footer()
 
     def on_mount(self) -> None:
@@ -955,6 +977,7 @@ class NihilTUI(App):
     #empty { padding: 2 4; color: $text-muted; height: auto; }
     #empty.hidden { display: none; }
     #activity.hidden { display: none; }
+    ContainerScreen #activity { max-height: 40%; }
     #hero { height: auto; padding: 1 2 0 2; }
     #actions { height: auto; padding: 1 2; }
     #actions Button { margin-right: 2; }
@@ -1052,6 +1075,9 @@ class NihilTUI(App):
         self.updates: Dict[str, Optional[bool]] = {}  # image tag -> update on the registry
         self.usage_stats: Dict[str, Dict[str, float]] = {}  # container name -> last stats sample
         self.tasks: Dict[str, float] = {}  # background nihil commands still running -> start time
+        self.activity_lines: deque = deque(["[dim]Output of the actions run from nht.[/]"], maxlen=ACTIVITY_LINES)
+        self.activity_panels: List[ActivityPanel] = []  # one on the main screen, one on an open container page
+        self.activity_shown = False
         self.tools_cache: Dict[str, dict] = {}  # image ref -> tools.json
         self.narrow: Optional[bool] = None  # set from the terminal width once the table exists
 
@@ -1078,7 +1104,7 @@ class NihilTUI(App):
             yield DataTable(id="containers", cursor_type="row")
             yield DataTable(id="images", cursor_type="row")
         yield Static(id="empty", classes="hidden")
-        yield RichLog(id="activity", highlight=False, markup=True, wrap=True, max_lines=2000, classes="hidden")
+        yield ActivityPanel()
         yield Footer()
 
     def on_mount(self) -> None:
@@ -1088,10 +1114,6 @@ class NihilTUI(App):
             self.register_theme(theme)
         self.theme = saved_theme()
         self._chrome()
-        activity = self.query_one("#activity", RichLog)
-        activity.border_title = "Activity"
-        activity.border_subtitle = "a to hide"
-        activity.write("[dim]Output of the actions run from nht.[/]")
         self.query_one("#containers", DataTable).focus()
         self.action_refresh()
         self.check_updates()
@@ -1191,7 +1213,7 @@ class NihilTUI(App):
         if action in ("mark", "visual"):
             return on_main and view == "containers"
         if action == "toggle_activity":
-            return on_main  # the panel is on the main screen
+            return on_main or on_page  # the screens with the panel
         if action in ("tab_prev", "tab_next"):
             return on_page or on_main
         if action in ("filter", "view"):
@@ -1509,22 +1531,21 @@ class NihilTUI(App):
     @work(thread=True, group="tasks")
     def run_background(self, argv: List[str]) -> None:
         """Run `nihil <argv>` without a terminal; its output goes to the Activity panel."""
-        log = self.query_one("#activity", RichLog)
         label = f"nihil {shlex.join(argv)}"
         task = " ".join(argv[:2]) if argv[0] != "exec" else f"exec {argv[1]}"
         self.call_from_thread(self._track_task, task, True)
         self.call_from_thread(self._activity_visible, True)
-        self.call_from_thread(log.write, f"[b cyan]$ {escape(label)}[/]")
+        self.call_from_thread(self._activity_write, f"[b cyan]$ {escape(label)}[/]")
         # Unbuffered: a piped Python child otherwise holds its output until it exits.
         env = {**os.environ, "NO_COLOR": "1", "TERM": "dumb", "COLUMNS": "120", "PYTHONUNBUFFERED": "1"}
         try:
             proc = subprocess.Popen(NIHIL_CMD + argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                     stderr=subprocess.STDOUT, text=True, errors="replace", env=env)
             for line in proc.stdout:
-                self.call_from_thread(log.write, escape(line.rstrip("\n")))
+                self.call_from_thread(self._activity_write, escape(line.rstrip("\n")))
             code = proc.wait()
         except OSError as exc:
-            self.call_from_thread(log.write, f"[red]{escape(str(exc))}[/]")
+            self.call_from_thread(self._activity_write, f"[red]{escape(str(exc))}[/]")
             code = 1
         # The label can hold a command typed with ':' ("[" in an nmap range...): never read it as markup.
         if code == 0:
@@ -1575,7 +1596,14 @@ class NihilTUI(App):
         build(container)
 
     def _activity_visible(self, visible: bool) -> None:
-        self.query_one("#activity", RichLog).set_class(not visible, "hidden")
+        self.activity_shown = visible
+        for panel in self.activity_panels:
+            panel.set_class(not visible, "hidden")
+
+    def _activity_write(self, line: str) -> None:
+        self.activity_lines.append(line)
+        for panel in self.activity_panels:
+            panel.write(line)
 
     # ----- container actions --------------------------------------------------------
 
@@ -1721,7 +1749,7 @@ class NihilTUI(App):
         self.notify(f"Theme: {'light' if self.theme == 'nihil-light' else 'dark'}")
 
     def action_toggle_activity(self) -> None:
-        self._activity_visible(self.query_one("#activity", RichLog).has_class("hidden"))
+        self._activity_visible(not self.activity_shown)
 
     def action_help(self) -> None:
         self.push_screen(HelpScreen())

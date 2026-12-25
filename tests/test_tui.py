@@ -455,7 +455,49 @@ async def test_footer_offers_the_activity_panel_where_it_exists():
         assert app.query_one("#activity").has_class("hidden")
         await pilot.press("enter")
         await _settle(pilot)
-        assert "Shell" in footer() and "Activity" not in footer()
+        assert "Shell" in footer() and "Activity" in footer()
+
+
+@aio
+async def test_command_output_shows_on_the_container_page(monkeypatch):
+    app = NihilTUI(manager=_manager([_container("box")]))
+
+    class FakeProc:
+        def __init__(self, argv, **kwargs):
+            self.stdout = iter(["uid=0(root)\n"])
+
+        def wait(self):
+            return 0
+
+    monkeypatch.setattr(tui.subprocess, "Popen", FakeProc)
+
+    async def shown():
+        panel = app.screen.query_one("#activity")
+        for _ in range(20):  # written once the panel has a size
+            text = "\n".join(str(line.text) for line in panel.lines)
+            if "uid=0(root)" in text:
+                break
+            await pilot.pause(0.05)
+        assert text.count("uid=0(root)") == 1 and panel.region.height > 3
+        assert panel.region.bottom <= app.screen.query_one("Footer").region.y
+        return panel
+
+    async with app.run_test(size=(80, 24)) as pilot:
+        await _settle(pilot)
+        await pilot.press("enter")
+        await _settle(pilot)
+        await pilot.press("colon", "i", "d", "enter")
+        await _settle(pilot)
+        page_panel = await shown()
+        await pilot.press("escape")
+        await _settle(pilot)
+        assert await shown() is not page_panel  # same output on the main screen
+        await pilot.press("enter")
+        await _settle(pilot)
+        panel = await shown()  # and on a page opened afterwards
+        await pilot.press("a")
+        assert panel.has_class("hidden")
+        assert len(app.activity_panels) == 2  # closed pages are forgotten
 
 
 @aio
