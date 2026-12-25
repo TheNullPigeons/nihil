@@ -16,13 +16,15 @@ import subprocess
 import sys
 import webbrowser
 from types import SimpleNamespace
+from codecs import getincrementaldecoder
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, Iterable, Iterator, List, Optional, Union
 
+from rich.ansi import AnsiDecoder
 from rich.markup import escape as markup_escape
 from rich.text import Text
 from textual import events, on, work
@@ -56,6 +58,12 @@ ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 # Every other control character, ESC and C1 included: Textual writes text as is to the terminal, so a
 # container's logs, hostname or command output could otherwise set the host clipboard (OSC 52) or title.
 CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+SGR = re.compile(r"(\x1b\[[0-9;]*m)")  # colours and text styles, the only sequences let through
+# Titles, links, clipboard (OSC) and character sets: dropped whole, or their text would be left behind.
+OSC = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()][0-9A-Z]")
+# fzf key bindings loaded by a zsh without a keyboard (images built before their zshrc checked for one).
+ZLE_NOISE = "(eval):1: can't change option: zle"
+PTY_SIZE = (40, 120)  # rows, columns
 
 
 def clean(text: str) -> str:
@@ -66,6 +74,41 @@ def clean(text: str) -> str:
 def escape(text: str) -> str:
     """Markup-escape container data, without control characters (every caller shows untrusted text)."""
     return markup_escape(clean(text))
+
+
+def colour_codes_only(line: str) -> str:
+    """A line of terminal output without its control sequences, except colours and text styles."""
+    line = line.rstrip("\r").rsplit("\r", 1)[-1]  # a progress bar redraws its line: keep the last state
+    return "".join(part if SGR.fullmatch(part) else clean(part) for part in SGR.split(OSC.sub("", line)))
+
+
+def exec_on_tty(argv: List[str]) -> List[str]:
+    """`exec NAME -- zsh -ic COMMAND` for a terminal nobody can type in.
+
+    The command sees a terminal, so it uses colours, but its input is empty and it has no /dev/tty: one that
+    asks for a password or a key fails at once instead of waiting forever.
+    Its outputs are write-only, since `less` reads keys from its error output when it has nothing else.
+    """
+    name, command = argv[1], argv[3:]
+    run = ('command -v zsh >/dev/null || set -- sh -c "$3"\n'  # an image without zsh: no aliases, but it runs
+           'exec setsid -w "$@" </dev/null >/dev/tty 2>&1')
+    return ["exec", name, "-e", "PAGER=cat", "-e", "GIT_PAGER=cat", "--", "sh", "-c", run, "sh", *command]
+
+
+def pty_lines(fd: int) -> Iterator[str]:
+    """Lines written to a pseudo-terminal, until its last writer closes it."""
+    decoder, rest = getincrementaldecoder("utf-8")("replace"), ""
+    while True:
+        try:
+            data = os.read(fd, 65536)
+        except OSError:  # how Linux reports the end
+            data = b""
+        if not data:
+            break
+        *lines, rest = (rest + decoder.decode(data)).split("\n")
+        yield from lines
+    if rest:
+        yield rest
 
 
 # ----- pure helpers (tested without Docker) ------------------------------------
@@ -1530,7 +1573,10 @@ class NihilTUI(App):
 
     @work(thread=True, group="tasks")
     def run_background(self, argv: List[str]) -> None:
-        """Run `nihil <argv>` without a terminal; its output goes to the Activity panel."""
+        """Run `nihil <argv>` without input; its output goes to the Activity panel.
+
+        A command typed with ':' gets a pseudo-terminal, to keep its colours.
+        """
         label = f"nihil {shlex.join(argv)}"
         task = " ".join(argv[:2]) if argv[0] != "exec" else f"exec {argv[1]}"
         self.call_from_thread(self._track_task, task, True)
@@ -1539,11 +1585,13 @@ class NihilTUI(App):
         # Unbuffered: a piped Python child otherwise holds its output until it exits.
         env = {**os.environ, "NO_COLOR": "1", "TERM": "dumb", "COLUMNS": "120", "PYTHONUNBUFFERED": "1"}
         try:
-            proc = subprocess.Popen(NIHIL_CMD + argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                    stderr=subprocess.STDOUT, text=True, errors="replace", env=env)
-            for line in proc.stdout:
-                self.call_from_thread(self._activity_write, escape(line.rstrip("\n")))
-            code = proc.wait()
+            if argv[0] == "exec" and hasattr(os, "openpty"):
+                code = self._run_on_tty(argv, env)
+            else:
+                proc = subprocess.Popen(NIHIL_CMD + argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                        stderr=subprocess.STDOUT, text=True, errors="replace", env=env)
+                self._activity_stream(line.rstrip("\n") for line in proc.stdout)
+                code = proc.wait()
         except OSError as exc:
             self.call_from_thread(self._activity_write, f"[red]{escape(str(exc))}[/]")
             code = 1
@@ -1554,6 +1602,26 @@ class NihilTUI(App):
             self.call_from_thread(self.notify, f"✗ {escape(label)} (exit {code}), see Activity", severity="error")
         self.call_from_thread(self._track_task, task, False)
         self.call_from_thread(self.action_refresh)
+
+    def _activity_stream(self, lines: Iterable[str]) -> None:
+        decoder = AnsiDecoder()  # one for all the lines: a colour can span several
+        for line in lines:
+            self.call_from_thread(self._activity_write, decoder.decode_line(colour_codes_only(line)))
+
+    def _run_on_tty(self, argv: List[str], env: Dict[str, str]) -> int:
+        import termios  # not on Windows
+
+        master, slave = os.openpty()
+        try:
+            try:
+                termios.tcsetwinsize(slave, PTY_SIZE)
+                proc = subprocess.Popen(NIHIL_CMD + exec_on_tty(argv), stdin=slave, stdout=slave, stderr=slave, env=env)
+            finally:
+                os.close(slave)  # else the end of the output never comes
+            self._activity_stream(line for line in pty_lines(master) if line.rstrip("\r") != ZLE_NOISE)
+            return proc.wait()
+        finally:
+            os.close(master)
 
     def _track_task(self, task: str, running: bool) -> None:
         if running:
@@ -1600,7 +1668,7 @@ class NihilTUI(App):
         for panel in self.activity_panels:
             panel.set_class(not visible, "hidden")
 
-    def _activity_write(self, line: str) -> None:
+    def _activity_write(self, line: Union[str, Text]) -> None:
         self.activity_lines.append(line)
         for panel in self.activity_panels:
             panel.write(line)
@@ -1692,11 +1760,8 @@ class NihilTUI(App):
                 self.notify(f"Start {container.name} first.", severity="warning")
                 return
             def done(command: Optional[str]) -> None:
-                if command:
-                    try:
-                        self.run_background(["exec", container.name, "--", *shlex.split(command)])
-                    except ValueError as exc:
-                        self.notify(f"Invalid command: {escape(str(exc))}", severity="error")
+                if command:  # as typed in the container's shell: aliases, pipes, globs
+                    self.run_background(["exec", container.name, "--", "zsh", "-ic", command])
             self.push_screen(CommandScreen(container.name), done)
         self._with_container(ask)
 

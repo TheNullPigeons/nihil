@@ -464,7 +464,7 @@ async def test_command_output_shows_on_the_container_page(monkeypatch):
 
     class FakeProc:
         def __init__(self, argv, **kwargs):
-            self.stdout = iter(["uid=0(root)\n"])
+            tui.os.write(kwargs["stdout"], b"uid=0(root)\n")
 
         def wait(self):
             return 0
@@ -577,6 +577,7 @@ async def test_run_background_streams_output_and_reports_the_exit_code(monkeypat
     argv, kwargs = calls[0]
     assert argv[-2:] == ["stop", "box"] and kwargs["stdin"] is tui.subprocess.DEVNULL
     assert "$ nihil stop box" in log and "stopped" in log and "\x1b" not in log
+    assert app.activity_lines[-1].spans[0].style.color.number == 2  # nihil's own messages keep their colours
     assert notes[-1][1].get("severity") == "error" and "exit 3" in notes[-1][0]
 
 
@@ -909,7 +910,7 @@ async def test_command_runs_in_the_background():
         app.screen.query_one("#command").value = "nmap -sV '10.0.0.5'"
         await pilot.press("enter")
         await pilot.pause()
-        app.run_background.assert_called_once_with(["exec", "box", "--", "nmap", "-sV", "10.0.0.5"])
+        app.run_background.assert_called_once_with(["exec", "box", "--", "zsh", "-ic", "nmap -sV '10.0.0.5'"])
         await pilot.press("down", "colon")  # stopped container: nothing to run in
         await pilot.pause()
         assert not isinstance(app.screen, tui.CommandScreen)
@@ -939,7 +940,7 @@ async def test_container_data_and_typed_commands_are_never_read_as_markup(monkey
 
     class FakeProc:
         def __init__(self, argv, **kwargs):
-            self.stdout = iter(["[/] [bold\n"])
+            tui.os.write(kwargs["stdout"], b"[/] [bold\n")
 
         def wait(self):
             return 0
@@ -1213,3 +1214,30 @@ async def test_logs_and_activity_drop_control_characters(monkeypatch):
         await _settle(pilot)
         page = app.screen
         assert list(page.log_lines) == ["ok]52;c;aGk=", "next"]
+
+
+def test_colour_codes_only_keeps_colours_and_nothing_else():
+    keep = tui.colour_codes_only
+    assert keep("\x1b[1;31mred\x1b[0m\r") == "\x1b[1;31mred\x1b[0m"
+    assert keep(" 10%\r 50%\r100%\r") == "100%"
+    assert keep("a\x1b[2J\x1b[H\x1b[?25l\x1b(Bb") == "ab"
+    assert keep("a\x1b]52;c;aGk=\x07b\x1b]8;;http://x\x1b\\c") == "abc"
+    assert "\x1b]" not in keep("\x1b\x1b]0;x\x07]52;c;aGk=\x07")  # no sequence rebuilt from the pieces
+
+
+@aio
+async def test_typed_command_keeps_its_colours_and_cannot_wait_for_input(monkeypatch):
+    """Runs a real command on the pseudo-terminal, without Docker."""
+    app = NihilTUI(manager=_manager([]))
+    monkeypatch.setattr(tui, "NIHIL_CMD", [])
+    monkeypatch.setattr(tui, "exec_on_tty", lambda argv: ["sh", "-c", 'exec setsid -w "$@" </dev/null', "sh", *argv[3:]])
+    script = ("test -t 1 && printf '\\033[31mred\\nstill\\033[0m [b]plain\\n'; read x || echo no input; "
+              "(: </dev/tty) 2>/dev/null || echo no tty; echo \"$NOISE\"; printf last")
+    monkeypatch.setenv("NOISE", tui.ZLE_NOISE)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        app.run_background(["exec", "box", "--", "sh", "-c", script])
+        await _settle(pilot)
+        lines = list(app.activity_lines)[2:]
+    assert [line.plain for line in lines] == ["red", "still [b]plain", "no input", "no tty", "last"]
+    assert lines[0].spans[0].style.color.number == 1 and lines[1].spans[0].style.color.number == 1
