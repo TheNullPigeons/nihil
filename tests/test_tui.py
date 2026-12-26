@@ -272,13 +272,53 @@ async def test_images_view_installs_and_uninstalls():
         await pilot.press("3")
         await pilot.pause()
         table = app.query_one("#images")
-        assert plain(table.get_row_at(i)[2] for i in range(2)) == ["● installed", "○ not installed"]
+        assert plain(table.get_row_at(i)[3] for i in range(2)) == ["● installed", "○ not installed"]
         await pilot.press("x")  # full: installed
         await pilot.press("down", "i")  # ad: not installed
         await pilot.press("s")  # container keys do nothing outside the containers view
         await pilot.pause()
     app.run_cli.assert_called_once_with(["uninstall", IMAGES["full"]])
     app.run_background.assert_called_once_with(["install", "ad"])
+
+
+@aio
+async def test_v_and_space_work_on_the_images_too():
+    app = _app([_container("box"), _container("lab")])
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        table = app.query_one("#images")
+
+        def markers():
+            return "".join(plain([table.get_row_at(i)[0]])[0].strip() or "." for i in range(table.row_count))
+
+        await pilot.press("space", "v", "3")  # the marks of the containers stay there, the range does not follow
+        await pilot.pause()
+        full, second, third = list(app.image_rows)[:3]
+        assert app.marked == {"box"} and app.visual is None and set(markers()) == {"."}
+        await pilot.press("v", "j", "j")
+        await pilot.pause()
+        assert markers().startswith("▶▶▶") and "3 selected" in str(app.query_one("#status").render())
+        await pilot.press("k", "space")
+        await pilot.pause()
+        assert app.marked_images == {full, second} and markers().startswith("✔✔")
+        assert "2 marked" in str(app.query_one("#status").render())
+        await pilot.press("i")
+        await pilot.pause()
+        app.run_background.assert_called_once_with(["install", "full", second])
+        assert app.marked_images == set() and app.marked == {"box"}
+        await pilot.press("g", "v", "j", "x")  # only what is installed can go
+        await pilot.pause()
+        app.run_cli.assert_called_once_with(["uninstall", IMAGES["full"]])
+        assert app.visual is None
+
+        await pilot.press("g", "v", "j")
+        app.manager.list_images.return_value = []  # full is gone: its row has another key
+        app.action_refresh()
+        await _settle(pilot)
+        assert app.visual is None
+        await pilot.press("v", "slash", "z")
+        await pilot.pause()
+        assert app.visual is None
 
 
 @aio
@@ -803,7 +843,7 @@ async def test_list_shows_usage_and_update_state():
         table = app.query_one("#containers")
         rows = {table.get_row_at(i)[1]: plain(table.get_row_at(i)[7:]) for i in range(table.row_count)}
         images = app.query_one("#images")
-        image_update = plain([images.get_row_at(0)[5]])[0]
+        image_update = plain([images.get_row_at(0)[6]])[0]
     assert rows["old"] == [" 25.0 %", "300.0 MB", "⬆ upgrade (u)"]
     assert rows["fresh"] == ["  5.0 %", "50.0 MB", "⬆ new image (U)"]
     assert rows["stopped"][:2] == ["-", "-"]
