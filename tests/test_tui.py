@@ -273,7 +273,7 @@ async def test_images_view_installs_and_uninstalls():
         await pilot.pause()
         table = app.query_one("#images")
         assert plain(table.get_row_at(i)[3] for i in range(2)) == ["● installed", "○ not installed"]
-        await pilot.press("x")  # full: installed
+        await pilot.press("d")  # full: installed
         await pilot.press("down", "i")  # ad: not installed
         await pilot.press("s")  # container keys do nothing outside the containers view
         await pilot.pause()
@@ -306,7 +306,7 @@ async def test_v_and_space_work_on_the_images_too():
         await pilot.pause()
         app.run_background.assert_called_once_with(["install", "full", second])
         assert app.marked_images == set() and app.marked == {"box"}
-        await pilot.press("g", "v", "j", "x")  # only what is installed can go
+        await pilot.press("g", "v", "j", "d")  # only what is installed can go
         await pilot.pause()
         app.run_cli.assert_called_once_with(["uninstall", IMAGES["full"]])
         assert app.visual is None
@@ -496,6 +496,17 @@ async def test_footer_offers_the_activity_panel_where_it_exists():
         await pilot.press("enter")
         await _settle(pilot)
         assert "Shell" in footer() and "Activity" in footer()
+
+
+@aio
+async def test_footer_shows_what_d_removes_here():
+    app = _app([_container("box")])
+    async with app.run_test() as pilot:
+        for key, expected in (("1", []), ("3", ["Uninstall"]), ("2", ["Remove"]), ("enter", ["Remove"])):
+            await _settle(pilot)
+            await pilot.press(key)
+            await _settle(pilot)
+            assert [k.description for k in app.screen.query("FooterKey") if k.key == "d"] == expected
 
 
 @aio

@@ -641,8 +641,8 @@ HELP_SECTIONS = [  # (column, title, rows)
                        ("Esc", "back / clear filter, then marks"), ("Tab", "move focus"),
                        ("/", "filter the list"), ("Space", "mark / unmark the row or range"),
                        ("v", "select a range, then Space or act")]),
-    (0, "Images", [("i", "install / update the variant"), ("x", "uninstall"), ("t", "tools in the image"),
-                   ("Space", "marked: i x act on all")]),
+    (0, "Images", [("i", "install / update the variant"), ("d", "uninstall"), ("t", "tools in the image"),
+                   ("Space", "marked: i d act on all")]),
     (0, "Everywhere", [("D", "doctor"), ("a", "show / hide activity"), ("R", "refresh, check image updates"),
                        ("T", "light / dark theme"),
                        ("?", "this help"), ("q", "quit")]),
@@ -653,7 +653,7 @@ HELP_SECTIONS = [  # (column, title, rows)
                        ("b", "browser UI, copies the password"), ("p", "show the password (page)"),
                        ("o", "open the workspace folder")]),
     (1, "Good to know", [("Space", "marked: s r u U d w act on all"), ("u", "Update: local image is newer"),
-                         ("U  i", "Update: registry has a newer one"), ("e n x", "run in your terminal, then back")]),
+                         ("U  i", "Update: registry has a newer one"), ("e n", "run in your terminal, then back")]),
 ]
 HELP = "\n\n".join(f"[b]{title}[/]\n" + "\n".join(f"  {keys:<8} {text}" for keys, text in rows)
                     for _column, title, rows in HELP_SECTIONS)
@@ -1132,7 +1132,7 @@ class NihilTUI(App):
         Binding("r", "restart", "Restart", show=False),
         Binding("u", "upgrade", "Upgrade", show=False),
         Binding("U", "upgrade_pull", "Upgrade+pull", show=False),
-        Binding("d", "remove", "Remove", show=False),
+        Binding("d", "remove", "Remove"),
         Binding("w", "remove_wipe", "Remove+wipe", show=False),
         Binding("b", "browser", "Browser UI", show=False),
         Binding("colon", "command", "Command", show=False),
@@ -1143,7 +1143,7 @@ class NihilTUI(App):
         Binding("v", "visual", "Visual", show=False),
         Binding("escape", "clear", "Clear", show=False),
         Binding("i", "install", "Install/Update"),
-        Binding("x", "uninstall", "Uninstall"),
+        Binding("d", "uninstall", "Uninstall"),
         Binding("t", "tools", "Tools"),
         Binding("D", "doctor", "Doctor", show=False),
         Binding("a", "toggle_activity", "Activity"),
@@ -1183,7 +1183,7 @@ class NihilTUI(App):
     VIEWS = {  # view -> keys listed in the status line
         "dashboard": "h/l tabs, 1/2/3 switch, D doctor, a activity, ? help, q quit",
         "containers": "h/l tabs, Enter open, e shell, s start/stop, n new, v select, Space mark, / filter, ? help, q quit",
-        "images": "h/l tabs, t tools, i install/update, x uninstall, v select, Space mark, / filter, ? help, q quit",
+        "images": "h/l tabs, t tools, i install/update, d uninstall, v select, Space mark, / filter, ? help, q quit",
     }
 
     def compose(self) -> ComposeResult:
