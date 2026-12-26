@@ -1646,26 +1646,26 @@ class NihilController:
         return 1 if errors > 0 else 0
 
     def _cmd_install(self, args) -> int:
-        image_arg = args.image
-        if image_arg is None:
+        variants = list(dict.fromkeys(args.images))
+        if not variants:
             from rich.prompt import IntPrompt
             from rich.console import Console
             console = Console()
             print(self.formatter.info("Select an image to install/update:"))
-            variants = list(self.manager.AVAILABLE_IMAGES.keys())
+            available = list(self.manager.AVAILABLE_IMAGES.keys())
             rows = []
-            for i, variant in enumerate(variants):
+            for i, variant in enumerate(available):
                 rows.append([str(i+1), variant, self.manager.AVAILABLE_IMAGES[variant]])
             self.formatter.print_table(["#", "VARIANT", "IMAGE TAG"], rows)
             try:
-                choice = IntPrompt.ask("Select number", choices=[str(k) for k in range(1, len(variants) + 1)], default=1)
-                image_arg = variants[choice - 1]
+                choice = IntPrompt.ask("Select number", choices=[str(k) for k in range(1, len(available) + 1)], default=1)
+                variants = [available[choice - 1]]
             except (KeyboardInterrupt, EOFError):
                 print("\nAborted.")
                 return 0
-        image_tag = self.manager.AVAILABLE_IMAGES.get(image_arg)
-        if not image_tag:
-            print(self.formatter.error(f"Unknown image variant: {image_arg}"))
+        unknown = [variant for variant in variants if variant not in self.manager.AVAILABLE_IMAGES]
+        if unknown:  # before any download
+            print(self.formatter.error(f"Unknown image variant: {', '.join(unknown)}"))
             return 1
         if (self.config.image_source_active == "upstream"
                 and self.config.image_channel == "main"
@@ -1683,20 +1683,22 @@ class NihilController:
             if choice == "y":
                 self.config.set_image_channel("dev")
                 self._configure_image_registry()
-                image_tag = self.manager.AVAILABLE_IMAGES[image_arg]
                 print(self.formatter.success("Upstream image channel: dev (saved)."))
             elif choice == "never":
                 self.config.disable_dev_prompt()
                 print(self.formatter.info("Keeping main; the development channel will not be offered again."))
-        print(self.formatter.info(f"Pulling image '{image_tag}'..."))
-        try:
-            self._login_personal_registry()
-            self.manager._pull_with_progress(image_tag)
-            print(self.formatter.success(f"Image '{image_tag}' installed/updated successfully."))
-            return 0
-        except Exception as e:
-            print(self.formatter.error(f"Failed to pull image: {e}"))
-            return 1
+        failed = False
+        for variant in variants:
+            image_tag = self.manager.AVAILABLE_IMAGES[variant]
+            print(self.formatter.info(f"Pulling image '{image_tag}'..."))
+            try:
+                self._login_personal_registry()
+                self.manager._pull_with_progress(image_tag)
+                print(self.formatter.success(f"Image '{image_tag}' installed/updated successfully."))
+            except Exception as e:
+                print(self.formatter.error(f"Failed to pull image '{image_tag}': {e}"))
+                failed = True
+        return int(failed)
 
     def _uninstall_unused_images(self, args) -> int:
         if args.names:

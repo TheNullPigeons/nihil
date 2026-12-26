@@ -171,13 +171,13 @@ class TestCreateParser:
         parser = create_parser()
         args = parser.parse_args(["install", "full"])
         assert args.command == "install"
-        assert args.image == "full"
+        assert args.images == ["full"]
 
     def test_parse_install_ctf(self):
         parser = create_parser()
         args = parser.parse_args(["install", "defender"])
         assert args.command == "install"
-        assert args.image == "defender"
+        assert args.images == ["defender"]
 
     def test_parse_start_image_ctf(self):
         parser = create_parser()

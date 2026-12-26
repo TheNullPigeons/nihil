@@ -35,7 +35,7 @@ def test_install_channel(controller, image, source, channel, interactive, accept
     with patch("sys.stdin.isatty", return_value=interactive), \
          patch("rich.prompt.Prompt.ask", return_value=accept) as confirm, \
          patch("rich.prompt.IntPrompt.ask", return_value=2):
-        assert controller._cmd_install(SimpleNamespace(image=image)) == 0
+        assert controller._cmd_install(SimpleNamespace(images=[image] if image else [])) == 0
     if prompted:
         confirm.assert_called_once()
         assert confirm.call_args.kwargs["default"] == "n"
@@ -54,7 +54,7 @@ def test_cancel_channel_prompt_does_not_pull_or_change_config(controller, error)
     controller._configure_image_registry()
     with patch("sys.stdin.isatty", return_value=True), \
          patch("rich.prompt.Prompt.ask", side_effect=error):
-        assert controller._cmd_install(SimpleNamespace(image="ad")) == 0
+        assert controller._cmd_install(SimpleNamespace(images=["ad"])) == 0
     controller.manager._pull_with_progress.assert_not_called()
     assert NihilConfig().image_channel == "main"
 
@@ -62,7 +62,7 @@ def test_cancel_channel_prompt_does_not_pull_or_change_config(controller, error)
 def test_invalid_variant_does_not_prompt_or_change_channel(controller):
     controller._configure_image_registry()
     with patch("sys.stdin.isatty", return_value=True), patch("rich.prompt.Prompt.ask") as confirm:
-        assert controller._cmd_install(SimpleNamespace(image="invalid")) == 1
+        assert controller._cmd_install(SimpleNamespace(images=["invalid"])) == 1
     confirm.assert_not_called()
     controller.manager._pull_with_progress.assert_not_called()
     assert NihilConfig().image_channel == "main"
@@ -72,14 +72,27 @@ def test_never_is_saved_and_skips_future_prompts(controller):
     controller._configure_image_registry()
     with patch("sys.stdin.isatty", return_value=True), \
          patch("rich.prompt.Prompt.ask", return_value="never") as prompt:
-        assert controller._cmd_install(SimpleNamespace(image="ad")) == 0
+        assert controller._cmd_install(SimpleNamespace(images=["ad"])) == 0
         prompt.assert_called_once()
         controller.config = NihilConfig()
         assert controller.config.image_channel == "main"
         assert controller.config.prompt_for_dev is False
         prompt.reset_mock()
-        assert controller._cmd_install(SimpleNamespace(image="ad")) == 0
+        assert controller._cmd_install(SimpleNamespace(images=["ad"])) == 0
         prompt.assert_not_called()
     assert controller.manager._pull_with_progress.call_count == 2
     for call in controller.manager._pull_with_progress.call_args_list:
         assert call.args == ("ghcr.io/thenullpigeons/ad:latest",)
+
+
+def test_several_variants_are_pulled_in_turn_and_one_failure_does_not_stop_the_others(controller):
+    controller.config.set_image_channel("dev")
+    controller._configure_image_registry()
+    pull = controller.manager._pull_with_progress
+    pull.side_effect = [RuntimeError("no network"), None]
+    assert controller._cmd_install(SimpleNamespace(images=["ad", "web", "ad"])) == 1
+    assert [c.args[0] for c in pull.call_args_list] == [f"ghcr.io/thenullpigeons/{v}:dev" for v in ("ad", "web")]
+
+    pull.reset_mock(side_effect=True)
+    assert controller._cmd_install(SimpleNamespace(images=["ad", "invalid"])) == 1
+    pull.assert_not_called()  # a typo is told before the first download
