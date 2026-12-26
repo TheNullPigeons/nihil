@@ -763,7 +763,7 @@ class NihilManager:
             if usage is None:
                 raise RuntimeError("Cannot verify image usage. Removal stopped.")
             if usage.get(image_id):
-                raise RuntimeError(f"Image {image_id} is now used. Removal stopped.")
+                raise RuntimeError(f"it is used by {', '.join(usage[image_id])}. Remove these containers first with 'nihil remove'.")
 
         check_usage()
         try:
@@ -1411,14 +1411,18 @@ class NihilManager:
                 image_id = img_obj.id
             except docker.errors.ImageNotFound:
                 raise ImageRemoveFailed(image=image, message=f"Image '{image}' not found locally.")
-            self.client.images.remove(image=image_id, force=force, noprune=False)
+            if force:
+                self.client.images.remove(image=image_id, force=True, noprune=False)
+            else:  # Docker refuses an ID with references in two repositories, which snapshots have
+                self.remove_unused_image(image_id)
             return True
+        except RuntimeError as e:
+            raise ImageRemoveFailed(image=image, message=f"Could not remove image '{image}': {e}")
         except docker.errors.APIError as e:
             if e.response.status_code == 409:
                 raise ImageRemoveFailed(
                     image=image,
-                    message=f"Image '{image}' is currently used by one or more containers. "
-                            f"Remove all containers using this image first with 'nihil remove <container_name>'."
+                    message=f"Docker refused to remove image '{image}': {e.explanation or e}"
                 )
             elif e.response.status_code == 404:
                 raise ImageRemoveFailed(image=image, message=f"Image '{image}' not found.")

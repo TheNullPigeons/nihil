@@ -219,9 +219,36 @@ def test_unused_image_stops_if_container_appears_during_reference_removal():
         "conflict", response=SimpleNamespace(status_code=409))
     manager.client.images.get.return_value = SimpleNamespace(attrs={
         "RepoTags": ["nihil/full:main"], "RepoDigests": ["ghcr.io/alice/full@sha256:x"]})
-    with pytest.raises(RuntimeError, match="now used"):
+    with pytest.raises(RuntimeError, match="used by lab"):
         manager.remove_unused_image("sha256:old")
     manager.client.images.remove.assert_called_once_with("sha256:old", force=False, noprune=True)
+
+
+def test_remove_image_takes_a_snapshot_that_docker_refuses_by_id():
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    import docker
+    import pytest
+    from nihil.exceptions import ImageRemoveFailed
+    from nihil.manager import NihilManager
+
+    manager = NihilManager.__new__(NihilManager)
+    manager.client = Mock()
+    tag, digest = "nihil/full:dev-old", "ghcr.io/thenullpigeons/full@sha256:digest"
+    img = SimpleNamespace(id="sha256:old", attrs={"RepoTags": [tag], "RepoDigests": [digest]})
+    conflict = docker.errors.APIError("multiple repositories", response=SimpleNamespace(status_code=409))
+    manager.get_image_usage = Mock(return_value={})
+    manager.client.images.remove.side_effect = [conflict, None, None]
+    manager.client.images.get.side_effect = [img, img, img, img, docker.errors.ImageNotFound("gone")]
+    assert manager.remove_image(tag) is True
+    assert [c.args[0] for c in manager.client.images.remove.call_args_list] == ["sha256:old", tag, digest]
+
+    manager.client.images.get.side_effect = [img]
+    manager.client.images.remove.reset_mock()
+    manager.get_image_usage.return_value = {"sha256:old": ["lab"]}
+    with pytest.raises(ImageRemoveFailed, match="used by lab"):
+        manager.remove_image(tag)
+    manager.client.images.remove.assert_not_called()
 
 
 def test_remove_image_raises_on_unexpected_docker_error():
@@ -235,6 +262,7 @@ def test_remove_image_raises_on_unexpected_docker_error():
     manager = NihilManager.__new__(NihilManager)
     manager.client = Mock()
     manager.client.images.get.return_value = SimpleNamespace(id="sha256:deadbeef")
+    manager.get_image_usage = Mock(return_value={})
     response = SimpleNamespace(status_code=500, url="http+docker://localhost/images", reason="Server Error")
     # A 500 (not 409/404) must surface as an error instead of returning None.
     manager.client.images.remove.side_effect = docker.errors.APIError("server error", response=response)
