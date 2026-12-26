@@ -287,7 +287,24 @@ class NihilManager:
     def _pull_with_progress(self, image: str) -> Optional[str]:
         # Préserve une référence nommée vers l'image locale courante avant de pull
         # (sinon elle deviendrait dangling quand le tag :latest sera réassigné).
+        try:
+            before = self.client.images.get(image)
+        except docker.errors.APIError:
+            before = None
         snapshot_tag = self.snapshot_local_image_as_version(image)
+        try:
+            self._stream_pull(image)
+        finally:  # the pull may also fail
+            if before is not None and snapshot_tag and snapshot_tag not in (before.tags or []):
+                try:
+                    if self.client.images.get(image).id == before.id:  # nothing new: no old version to keep
+                        self.client.images.remove(snapshot_tag, noprune=True)
+                        snapshot_tag = None
+                except docker.errors.APIError:
+                    pass  # one name too many, the image itself is fine
+        return snapshot_tag
+
+    def _stream_pull(self, image: str) -> None:
         from rich.progress import (
             Progress,
             BarColumn,
@@ -347,7 +364,6 @@ class NihilManager:
                     status=status,
                     completed=current if current else (totals[layer_id] if status in ("Pull complete", "Already exists") else None),
                 )
-        return snapshot_tag
 
     def get_container(self, name: str):
         try:

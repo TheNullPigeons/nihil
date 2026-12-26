@@ -166,6 +166,28 @@ class TestNihilManager:
             "test-image:latest", stream=True, decode=True
         )
 
+    @pytest.mark.parametrize("tags,new_id,error,kept", [
+        ([], "sha256:old", None, False),  # already up to date
+        ([], "sha256:old", RuntimeError("network"), False),
+        ([], "sha256:new", None, True),
+        (["nihil/full:dev-old"], "sha256:old", None, True),  # not made by this pull
+    ])
+    def test_pull_keeps_the_snapshot_name_only_for_an_old_version(self, tags, new_id, error, kept):
+        manager = NihilManager.__new__(NihilManager)
+        manager.client = MagicMock()
+        manager.client.images.get.side_effect = [MagicMock(id="sha256:old", tags=tags), MagicMock(id=new_id)]
+        manager.snapshot_local_image_as_version = MagicMock(return_value="nihil/full:dev-old")
+        manager._stream_pull = MagicMock(side_effect=error)
+        if error:
+            with pytest.raises(RuntimeError):
+                manager._pull_with_progress("full:dev")
+        else:
+            assert manager._pull_with_progress("full:dev") == ("nihil/full:dev-old" if kept else None)
+        if kept:
+            manager.client.images.remove.assert_not_called()
+        else:
+            manager.client.images.remove.assert_called_once_with("nihil/full:dev-old", noprune=True)
+
     def test_ensure_image_exists_pull_fails(self, mock_docker_client):
         """Test ensure_image_exists quand le pull échoue (manager utilise _pull_with_progress)."""
         mock_docker_client.images.get.side_effect = docker.errors.ImageNotFound("Not found")
