@@ -1375,7 +1375,8 @@ class NihilTUI(App):
         for image in images:
             variant = next((v for v, tag in self.manager.AVAILABLE_IMAGES.items() if tag in (image.tags or [])), None)
             installed.add(variant)
-            ref = image.tags[0] if image.tags else image.id
+            # the official name first: the image may also have the one of a kept old version
+            ref = self.manager.AVAILABLE_IMAGES[variant] if variant else image.tags[0] if image.tags else image.id
             self.image_rows[ref] = (ref, variant)
             update = self.updates.get(ref, "unchecked") if variant else "untracked"
             rows.append((ref, [escape(self._image_name(image)), variant or NONE, f"[{C.ok}]● installed[/]",
@@ -1908,7 +1909,7 @@ class NihilTUI(App):
             return
         variants = [variant for _ref, variant in self._target_images() if variant]
         if not variants:
-            self.notify("Only nihil variants can be installed or updated from here.", severity="warning")
+            self.notify("This is an old or local image: nothing to update. Use i on a row with a variant.", severity="warning")
             return
         self.run_background(["install", *variants])
         self._unmark()

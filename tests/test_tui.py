@@ -282,6 +282,16 @@ async def test_images_view_installs_and_uninstalls():
 
 
 @aio
+async def test_an_image_goes_by_its_official_name():
+    app = _app([])
+    app.manager.list_images.return_value[0].tags = ["nihil/full:dev-old", IMAGES["full"]]
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        assert app.image_rows[IMAGES["full"]] == (IMAGES["full"], "full")
+        assert "up to date" in plain([app.query_one("#images").get_row_at(0)[6]])[0]
+
+
+@aio
 async def test_v_and_space_work_on_the_images_too():
     app = _app([_container("box"), _container("lab")])
     async with app.run_test() as pilot:
