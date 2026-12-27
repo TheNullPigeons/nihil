@@ -1,4 +1,4 @@
-# CLI : parsing, dispatch, commandes (start, stop, remove, …)
+# CLI: parsing, dispatch, commands (start, stop, remove, etc.)
 from nihil.cli.controller import main
 from nihil.cli.parser import create_parser
 

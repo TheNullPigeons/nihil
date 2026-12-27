@@ -1,1 +1,1 @@
-# Features / domaines métier (browser_ui, images, …)
+# Domain features (browser_ui, images, etc.)

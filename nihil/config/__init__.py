@@ -1,4 +1,4 @@
-# Config : chemins et fichiers par défaut
+# Config: default paths and files
 from nihil.config.defaults import (
     NIHIL_HOME,
     BROWSER_UI_PASSWORDS_FILE,

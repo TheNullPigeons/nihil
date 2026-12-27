@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Détection de l'OS hôte et du moteur Docker."""
+"""Detection of the host OS and of the Docker engine."""
 
 import platform
 from enum import Enum

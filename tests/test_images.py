@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Tests pour nihil.features.images (registre et short_image_name)."""
+"""Tests for nihil.features.images (registry and short_image_name)."""
 
 import pytest
 
@@ -12,7 +12,7 @@ from nihil.features.images import (
 
 
 class TestImagesRegistry:
-    """Constantes du registre d'images."""
+    """Constants of the image registry."""
 
     def test_default_image(self):
         assert DEFAULT_IMAGE == "ghcr.io/thenullpigeons/full:latest"
@@ -28,7 +28,7 @@ class TestImagesRegistry:
 
 
 class TestShortImageName:
-    """Nom court pour l'affichage."""
+    """Short name for display."""
 
     def test_known_full_returns_full(self):
         assert short_image_name("ghcr.io/thenullpigeons/full:latest") == "full:main"

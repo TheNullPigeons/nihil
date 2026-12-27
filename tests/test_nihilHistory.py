@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Tests unitaires pour nihilHistory.py"""
+"""Unit tests for nihilHistory.py"""
 
 import pytest
 from pathlib import Path
@@ -10,10 +10,10 @@ from nihil.utils import log_command, HISTORY_PATH
 
 
 class TestNihilHistory:
-    """Tests pour le module nihilHistory"""
+    """Tests for the nihilHistory module"""
     
     def test_log_command_writes_to_file(self, temp_history_path):
-        """Test log_command écrit dans le fichier"""
+        """log_command writes to the file"""
         log_command(["start", "my-container"], exit_code=0)
         
         assert temp_history_path.exists()
@@ -23,7 +23,7 @@ class TestNihilHistory:
         assert content.endswith("\n")
     
     def test_log_command_creates_directory(self, tmp_path, monkeypatch):
-        """Test log_command crée le répertoire si nécessaire"""
+        """log_command creates the directory if needed"""
         history_file = tmp_path / "new_dir" / "history.log"
         monkeypatch.setattr("nihil.utils.history.HISTORY_PATH", history_file)
         
@@ -33,11 +33,11 @@ class TestNihilHistory:
         assert history_file.exists()
     
     def test_log_command_handles_errors_silently(self, tmp_path, monkeypatch):
-        """Test log_command gère les erreurs silencieusement"""
+        """log_command handles errors silently"""
         history_file = tmp_path / "history.log"
         history_file.parent.mkdir(parents=True, exist_ok=True)
         history_file.write_text("existing")
-        history_file.chmod(0o000)  # Pas d'accès
+        history_file.chmod(0o000)  # No access
         
         monkeypatch.setattr("nihil.utils.history.HISTORY_PATH", history_file)
         
@@ -49,7 +49,7 @@ class TestNihilHistory:
         history_file.chmod(0o644)
     
     def test_log_command_format(self, temp_history_path):
-        """Test le format de la ligne écrite"""
+        """Format of the written line"""
         log_command(["start", "test-container", "--privileged"], exit_code=0)
         
         content = temp_history_path.read_text()
@@ -59,7 +59,7 @@ class TestNihilHistory:
         assert lines[0] == "nihil start test-container --privileged"
     
     def test_log_command_multiple_entries(self, temp_history_path):
-        """Test plusieurs entrées dans le fichier"""
+        """Several entries in the file"""
         log_command(["start", "container1"], exit_code=0)
         log_command(["stop", "container2"], exit_code=0)
         log_command(["remove", "container3"], exit_code=0)

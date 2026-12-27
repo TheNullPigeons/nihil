@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Tests basiques pour le point d'entrée CLI (main, --version)."""
+"""Basic tests for the CLI entry point (main, --version)."""
 
 import pytest
 from types import SimpleNamespace
@@ -8,7 +8,7 @@ from unittest.mock import patch, MagicMock
 
 
 class TestMainEntryPoint:
-    """Vérification que main() et le parser répondent correctement."""
+    """Check that main() and the parser answer correctly."""
 
     def test_main_returns_int(self):
         from nihil.cli.controller import main
@@ -18,7 +18,7 @@ class TestMainEntryPoint:
         assert exit_code == 0
 
     def test_main_with_version_exits_zero(self):
-        """--version (via 'version' subcommand) retourne 0."""
+        """--version (through the 'version' subcommand) returns 0."""
         from nihil.cli.controller import main
         with patch("sys.argv", ["nihil", "version"]):
             assert main() == 0
@@ -136,7 +136,7 @@ class TestUpgradeContainerState:
 
 
 class TestExecEnv:
-    """Tests pour `nihil exec --env`."""
+    """Tests for `nihil exec --env`."""
 
     def test_exec_forwards_env_to_manager(self, monkeypatch):
         from nihil.cli.controller import NihilController
@@ -181,7 +181,7 @@ class TestExecEnv:
 
 
 class TestStartShellCommand:
-    """Tests pour le shell interactif lance par `nihil start`."""
+    """Tests for the interactive shell opened by `nihil start`."""
 
     @staticmethod
     def _make_controller(default_shell):
@@ -222,7 +222,7 @@ class TestStartShellCommand:
 
 
 class TestVpnConfigResolution:
-    """Tests pour `nihil start --vpn` sans chemin explicite."""
+    """Tests for `nihil start --vpn` without an explicit path."""
 
     @staticmethod
     def _make_controller():
@@ -264,7 +264,7 @@ class TestVpnConfigResolution:
 
 
 class TestVpnNetworkPolicy:
-    """Tests pour éviter que le VPN modifie le réseau de l'hôte."""
+    """Tests that the VPN does not change the host network."""
 
     @staticmethod
     def _make_controller(formatter):
@@ -310,7 +310,7 @@ class TestVpnNetworkPolicy:
 
 
 class TestUninstallForce:
-    """Tests pour `nihil uninstall <image> --force`."""
+    """Tests for `nihil uninstall <image> --force`."""
 
     def _make_controller(self, manager, formatter):
         from nihil.cli.controller import NihilController
@@ -320,16 +320,16 @@ class TestUninstallForce:
         return controller
 
     def test_force_removes_running_container_then_image(self, mock_formatter):
-        """--force arrête/supprime le conteneur qui utilise l'image, sans prompt,
-        et un conteneur parasite à image dangling ne casse pas la détection."""
+        """--force stops/removes the container that uses the image, without a prompt,
+        and an unrelated container with a dangling image does not break the detection."""
         image_ref = "ghcr.io/thenullpigeons/ad:latest"
 
         manager = MagicMock()
         manager.AVAILABLE_IMAGES = {"ad": image_ref}
         manager.client.images.get.return_value = MagicMock(id="sha256:ADID")
 
-        # Conteneur parasite placé EN PREMIER : son image est dangling, donc tout
-        # accès à ses metadata lève. L'ancien code avortait alors toute la détection.
+        # Unrelated container placed FIRST: its image is dangling, so any access
+        # to its metadata raises. The old code then aborted the whole detection.
         parasite = MagicMock(name="parasite")
         parasite.attrs.get.side_effect = Exception("dangling image metadata")
 
@@ -348,17 +348,17 @@ class TestUninstallForce:
             rc = controller._cmd_uninstall(args)
 
         assert rc == 0
-        # Aucun prompt interactif avec --force.
+        # No interactive prompt with --force.
         mock_input.assert_not_called()
-        # Le conteneur en cours est arrêté puis supprimé.
+        # The running container is stopped, then removed.
         manager.stop_container.assert_called_once_with(ad_container)
         manager.remove_container.assert_called_once_with(ad_container, force=True)
-        # L'image est ensuite supprimée avec force=True.
+        # The image is then removed with force=True.
         manager.remove_image.assert_called_once_with(image_ref, force=True)
 
 
 class TestBuildPlatform:
-    """Tests pour la plateforme passée à `docker build`."""
+    """Tests for the platform given to `docker build`."""
 
     @staticmethod
     def _make_controller(source):
@@ -448,7 +448,7 @@ class TestBuildPlatform:
         ],
     )
     def test_arm64_build_sets_amd64_platform(self, tmp_path, variant, dockerfile):
-        """Les variantes principales ciblent linux/amd64 sur ARM64."""
+        """The main variants target linux/amd64 on ARM64."""
         (tmp_path / dockerfile).touch()
         controller = self._make_controller(tmp_path)
 
@@ -462,7 +462,7 @@ class TestBuildPlatform:
         assert command[-1] == str(tmp_path)
 
     def test_amd64_build_keeps_custom_tag_without_platform(self, tmp_path):
-        """Un build amd64 conserve le tag demandé sans forcer de plateforme."""
+        """An amd64 build keeps the requested tag without forcing a platform."""
         (tmp_path / "Dockerfile").touch()
         controller = self._make_controller(tmp_path)
 
@@ -850,7 +850,7 @@ class _SelectorFixtures:
 
 
 class TestInteractiveRemove(_SelectorFixtures):
-    """nihil remove sans nom : sélection multiple par cases à cocher."""
+    """nihil remove without a name: multiple selection with checkboxes."""
 
     def test_removes_every_checked_container_after_confirm(self, mock_formatter):
         a, b, c = (self._container(n) for n in ("a", "b", "c"))
@@ -896,14 +896,14 @@ def test_container_selector_space_toggles_and_enter_returns_names():
         return app.return_value
 
     assert asyncio.run(run(["space", "down", "down", "space", "enter"])) == ["a", "c"]
-    assert asyncio.run(run(["down", "enter"])) == ["b"]  # rien coché : ligne courante
+    assert asyncio.run(run(["down", "enter"])) == ["b"]  # nothing checked: current row
     assert asyncio.run(run(["a", "enter"])) == ["a", "b", "c"]
     assert asyncio.run(run(["space", "q"])) is None
     assert asyncio.run(run(["G", "enter"])) == ["c"]
     assert asyncio.run(run(["G", "g", "enter"])) == ["a"]
-    assert asyncio.run(run(["v", "j", "j", "space", "enter"])) == ["a", "b", "c"]  # plage visuelle
-    assert asyncio.run(run(["space", "v", "j", "space", "enter"])) == ["a", "b"]  # complète la plage
-    assert asyncio.run(run(["a", "v", "j", "space", "enter"])) == ["c"]  # plage entièrement cochée : décoche
+    assert asyncio.run(run(["v", "j", "j", "space", "enter"])) == ["a", "b", "c"]  # visual range
+    assert asyncio.run(run(["space", "v", "j", "space", "enter"])) == ["a", "b"]  # completes the range
+    assert asyncio.run(run(["a", "v", "j", "space", "enter"])) == ["c"]  # range fully checked: unchecks
     assert asyncio.run(run(["v", "escape", "j", "space", "enter"])) == ["b"]
 
     async def search(keys):
@@ -912,10 +912,10 @@ def test_container_selector_space_toggles_and_enter_returns_names():
             await pilot.press(*keys)
         return app.return_value
 
-    # "/ad" filtre sur toutes les colonnes ; j, g, a tapés dans la recherche ne déclenchent pas d'action.
+    # "/ad" filters on all columns. j, g and a typed in the search do not trigger actions.
     assert asyncio.run(search(["/", "a", "d", "enter", "a", "enter"])) == ["beta", "gamma"]
     assert asyncio.run(search(["/", "g", "a", "m", "enter", "enter"])) == ["gamma"]
-    # La sélection survit au filtre ; Escape vide la recherche.
+    # The selection survives the filter. Escape clears the search.
     assert asyncio.run(search(["space", "/", "b", "e", "t", "enter", "space", "escape", "enter"])) == ["alpha", "beta"]
     assert asyncio.run(search(["/", "z", "z", "escape", "G", "enter"])) == ["gamma"]
 
@@ -965,7 +965,7 @@ def test_container_selector_e_checks_the_empty_rows():
 
 
 class TestInteractiveUpgrade(_SelectorFixtures):
-    """nihil upgrade sans nom : même sélecteur à cases à cocher que remove."""
+    """nihil upgrade without a name: same checkbox picker as remove."""
 
     def _args(self, **kw):
         return SimpleNamespace(**{"names": [], "all": False, "stopped": False, "start": False, **kw})
@@ -979,7 +979,7 @@ class TestInteractiveUpgrade(_SelectorFixtures):
 
     def test_checked_containers_become_the_targets(self, mock_formatter):
         controller = self._controller(mock_formatter, [self._container("a"), self._container("b")])
-        # --start refuse plusieurs containers : prouve que les deux noms cochés sont bien repris.
+        # --start refuses several containers: this proves that both checked names are used.
         with patch("nihil.features.container_selector.select_containers", return_value=["a", "b"]):
             assert controller._cmd_upgrade(self._args(start=True)) == 1
         controller.manager.remove_container.assert_not_called()
@@ -987,15 +987,15 @@ class TestInteractiveUpgrade(_SelectorFixtures):
 
 def test_container_selector_fuzzy_search_matches_like_nihil_history():
     from nihil.features.container_selector import _fuzzy_match
-    assert _fuzzy_match("ful out", "pentest", "full:latest (1.2.0)", "Outdated")  # un mot par colonne
-    assert _fuzzy_match("pnt", "pentest")  # lettres dans l'ordre, pas forcément collées
-    assert not _fuzzy_match("tnp", "pentest")  # ordre inversé
-    assert not _fuzzy_match("pentout", "pentest", "Outdated")  # un mot ne s'étale pas sur deux colonnes
+    assert _fuzzy_match("ful out", "pentest", "full:latest (1.2.0)", "Outdated")  # one word per column
+    assert _fuzzy_match("pnt", "pentest")  # letters in order, not necessarily adjacent
+    assert not _fuzzy_match("tnp", "pentest")  # reversed order
+    assert not _fuzzy_match("pentout", "pentest", "Outdated")  # a word does not span two columns
     assert _fuzzy_match("", "anything")
 
 
 class TestResourcesUpdate:
-    """`nihil resources update` rafraîchit les outils sans bloquer les pulls suivants."""
+    """`nihil resources update` refreshes the tools without blocking the next pulls."""
 
     UPDATE_STUB = (
         "import pathlib, sys\n"
@@ -1015,7 +1015,7 @@ class TestResourcesUpdate:
         ).stdout.strip()
 
     def _setup(self, tmp_path):
-        """Un dépôt amont, son clone, et un controller pointé sur le clone."""
+        """An upstream repository, its clone, and a controller pointing to the clone."""
         import shutil
         from contextlib import nullcontext
         from nihil.cli.controller import NihilController
@@ -1059,7 +1059,7 @@ class TestResourcesUpdate:
         assert self._git(clone, "branch", "--show-current") == "main"
         assert not (clone / "dev-only.txt").exists()
 
-        # Une branche de travail n'est jamais quittée.
+        # A working branch is never left.
         self._git(clone, "switch", "--quiet", "-c", "my-work")
         controller.config.image_channel = "dev"
         assert controller._resources_follow_channel(clone) == 0
@@ -1069,7 +1069,7 @@ class TestResourcesUpdate:
         upstream, clone, controller = self._setup(tmp_path)
         old_head = self._git(clone, "rev-parse", "HEAD")
 
-        # Historique réécrit en amont : plus aucun commit en commun avec le clone.
+        # History rewritten upstream: no commit in common with the clone anymore.
         self._git(upstream, "commit", "--quiet", "--amend", "-m", "rewritten")
 
         assert controller._resources_update(pinned=True) == 0
@@ -1090,11 +1090,11 @@ class TestResourcesUpdate:
     def test_refreshed_tools_do_not_block_the_next_pull(self, tmp_path):
         upstream, clone, controller = self._setup(tmp_path)
 
-        # Premier update : le fichier suivi par git est réécrit avec la dernière version.
+        # First update: the file tracked by git is rewritten with the latest version.
         assert controller._resources_update() == 0
         assert (clone / "tool.bin").read_text() == "latest-from-tool-author"
 
-        # nihil-resources publie ensuite une nouvelle version du même fichier.
+        # nihil-resources then publishes a new version of the same file.
         (upstream / "tool.bin").write_text("v2")
         self._git(upstream, "commit", "--quiet", "-am", "v2")
 
@@ -1102,7 +1102,7 @@ class TestResourcesUpdate:
         assert self._git(clone, "rev-parse", "HEAD") == self._git(upstream, "rev-parse", "HEAD")
         assert (clone / "tool.bin").read_text() == "latest-from-tool-author"
 
-        # --pinned : retour au contenu exact du dépôt, sans rien re-télécharger.
+        # --pinned: back to the exact content of the repository, nothing downloaded again.
         assert controller._resources_update(pinned=True) == 0
         assert (clone / "tool.bin").read_text() == "v2"
 

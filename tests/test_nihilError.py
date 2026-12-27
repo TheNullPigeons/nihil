@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Tests unitaires pour nihilError.py"""
+"""Unit tests for nihilError.py"""
 
 import pytest
 import sys
@@ -16,10 +16,10 @@ from nihil.exceptions import (
 
 
 class TestNihilError:
-    """Tests pour les exceptions Nihil"""
+    """Tests for the Nihil exceptions"""
     
     def test_nihil_error_basic(self):
-        """Test exception de base sans hint"""
+        """Base exception without a hint"""
         error = NihilError(message="Test error", exit_code=42)
         
         assert error.message == "Test error"
@@ -28,14 +28,14 @@ class TestNihilError:
         assert str(error) == "Test error"
     
     def test_nihil_error_with_hint(self):
-        """Test exception avec hint"""
+        """Exception with a hint"""
         error = NihilError(message="Test error", exit_code=42, hint="Try this")
         
         assert error.hint == "Try this"
         assert str(error) == "Test error\nHint: Try this"
     
     def test_docker_unavailable_exit_code(self):
-        """Test DockerUnavailable a le bon exit code"""
+        """DockerUnavailable has the right exit code"""
         error = DockerUnavailable("Docker not running")
         
         assert error.exit_code == 2
@@ -43,13 +43,13 @@ class TestNihilError:
         assert error.hint is not None
     
     def test_docker_unavailable_custom_hint(self):
-        """Test DockerUnavailable avec hint personnalisé"""
+        """DockerUnavailable with a custom hint"""
         error = DockerUnavailable("Docker not running", hint="Custom hint")
         
         assert error.hint == "Custom hint"
     
     def test_image_pull_failed_exit_code(self):
-        """Test ImagePullFailed a le bon exit code"""
+        """ImagePullFailed has the right exit code"""
         error = ImagePullFailed(image="test-image", message="Pull failed")
         
         assert error.exit_code == 3
@@ -57,7 +57,7 @@ class TestNihilError:
         assert "Pull failed" in error.message
     
     def test_container_not_found_exit_code(self):
-        """Test ContainerNotFound a le bon exit code"""
+        """ContainerNotFound has the right exit code"""
         error = ContainerNotFound(name="my-container")
         
         assert error.exit_code == 4
@@ -65,14 +65,14 @@ class TestNihilError:
         assert "my-container" in error.message
     
     def test_container_create_failed_exit_code(self):
-        """Test ContainerCreateFailed a le bon exit code"""
+        """ContainerCreateFailed has the right exit code"""
         error = ContainerCreateFailed(name="my-container", message="Create failed")
         
         assert error.exit_code == 6
         assert error.name == "my-container"
     
     def test_image_remove_failed_exit_code(self):
-        """Test ImageRemoveFailed a le bon exit code"""
+        """ImageRemoveFailed has the right exit code"""
         error = ImageRemoveFailed(image="test-image", message="Remove failed")
         
         assert error.exit_code == 10

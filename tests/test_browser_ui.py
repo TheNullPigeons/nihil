@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Tests pour nihil.features.browser_ui (mots de passe, session, is_page_ready)."""
+"""Tests for nihil.features.browser_ui (passwords, session, is_page_ready)."""
 
 import pytest
 from pathlib import Path
@@ -11,7 +11,7 @@ from nihil.features import browser_ui
 
 @pytest.fixture
 def temp_passwords_file(tmp_path, monkeypatch):
-    """Fichier JSON temporaire pour les mots de passe Browser UI."""
+    """Temporary JSON file for the Browser UI passwords."""
     f = tmp_path / "browser_ui_passwords.json"
     monkeypatch.setattr(
         "nihil.features.browser_ui.BROWSER_UI_PASSWORDS_FILE",
@@ -59,7 +59,7 @@ class TestBrowserUIPasswords:
 
 
 class TestGetSessionStrForRecap:
-    """get_session_str_for_recap avec mock container."""
+    """get_session_str_for_recap with a mock container."""
 
     def test_returns_root_password_when_stored(self, temp_passwords_file):
         browser_ui.save_password("demo", "mypass")

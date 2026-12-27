@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Gestion du fichier de configuration utilisateur ~/.nihil/config.yml."""
+"""User configuration file ~/.nihil/config.yml."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ _DEFAULT_CONFIG: dict = {
         "default_network": "host",  # host | docker | nat | disabled
     },
     "workspace": {
-        "default_path": None,  # None = pas de workspace par défaut
+        "default_path": None,  # None = no default workspace
     },
     "container_defaults": {
         "privileged": False,
@@ -107,7 +107,7 @@ _CONFIG_COMMENT = """\
 
 
 class NihilConfig:
-    """Lit et expose la configuration utilisateur depuis ~/.nihil/config.yml."""
+    """Read and expose the user configuration from ~/.nihil/config.yml."""
 
     def __init__(self) -> None:
         self._data = self._load()
@@ -127,7 +127,7 @@ class NihilConfig:
         return config
 
     # ------------------------------------------------------------------
-    # Chargement / sauvegarde
+    # Load / save
     # ------------------------------------------------------------------
 
     def _load(self) -> dict:
@@ -170,14 +170,14 @@ class NihilConfig:
             yaml.dump(_DEFAULT_CONFIG, fh, default_flow_style=False, allow_unicode=True)
 
     def save(self) -> None:
-        """Persiste la configuration courante sur disque."""
+        """Save the current configuration to disk."""
         CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
         with CONFIG_FILE.open("w", encoding="utf-8") as fh:
             fh.write(_CONFIG_COMMENT)
             yaml.dump(self._data, fh, default_flow_style=False, allow_unicode=True)
 
     # ------------------------------------------------------------------
-    # Propriétés: network
+    # Properties: network
     # ------------------------------------------------------------------
 
     @property
@@ -188,7 +188,7 @@ class NihilConfig:
         return val
 
     # ------------------------------------------------------------------
-    # Propriétés: workspace
+    # Properties: workspace
     # ------------------------------------------------------------------
 
     @property
@@ -225,7 +225,7 @@ class NihilConfig:
         return [str(item) for item in value] if isinstance(value, list) else []
 
     # ------------------------------------------------------------------
-    # Propriétés: shell
+    # Properties: shell
     # ------------------------------------------------------------------
 
     @property
@@ -247,7 +247,7 @@ class NihilConfig:
         return val
 
     # ------------------------------------------------------------------
-    # Propriétés: my_resources
+    # Properties: my_resources
     # ------------------------------------------------------------------
 
     @property
@@ -263,7 +263,7 @@ class NihilConfig:
         return NIHIL_HOME / "my-resources"
 
     # ------------------------------------------------------------------
-    # Propriétés: nihil_resources
+    # Properties: nihil_resources
     # ------------------------------------------------------------------
 
     @property
@@ -283,7 +283,7 @@ class NihilConfig:
         return bool(self._get("nihil_resources", "auto_update"))
 
     # ------------------------------------------------------------------
-    # Propriétés: display
+    # Properties: display
     # ------------------------------------------------------------------
 
     @property
@@ -295,7 +295,7 @@ class NihilConfig:
         return bool(self._get("display", "wayland_by_default"))
 
     # ------------------------------------------------------------------
-    # Propriétés: updates
+    # Properties: updates
     # ------------------------------------------------------------------
 
     @property
@@ -312,7 +312,7 @@ class NihilConfig:
         return bool(self._get("nihil_history", "sync_hosts"))
 
     # ------------------------------------------------------------------
-    # Propriétés: build
+    # Properties: build
     # ------------------------------------------------------------------
 
     @property
@@ -395,7 +395,7 @@ class NihilConfig:
         self.save()
 
     # ------------------------------------------------------------------
-    # Helpers internes
+    # Internal helpers
     # ------------------------------------------------------------------
 
     def _get(self, *keys: str):
@@ -408,7 +408,7 @@ class NihilConfig:
 
 
 # ------------------------------------------------------------------
-# Utilitaires
+# Utilities
 # ------------------------------------------------------------------
 
 def _deep_copy(d: dict) -> dict:
@@ -417,7 +417,7 @@ def _deep_copy(d: dict) -> dict:
 
 
 def _deep_merge(base: dict, override: dict) -> dict:
-    """Fusionne override dans base récursivement. base fournit les valeurs par défaut."""
+    """Merge override into base recursively. base provides the default values."""
     result = _deep_copy(base)
     for key, val in override.items():
         if key in result and isinstance(result[key], dict) and isinstance(val, dict):

@@ -1,13 +1,13 @@
-# Environnements virtuels Python
+# Python virtual environments
 .venv/
 venv/
 ENV/
 env/
 
-# Fichiers de verrouillage uv
+# uv lock files
 uv.lock
 
-# Bytecode Python
+# Python bytecode
 __pycache__/
 *.py[cod]
 *$py.class
@@ -33,7 +33,7 @@ share/python-wheels/
 .installed.cfg
 *.egg
 
-# Tests et couverture
+# Tests and coverage
 .pytest_cache/
 .coverage
 .coverage.*
@@ -63,7 +63,7 @@ dmypy.json
 # Jupyter Notebook
 .ipynb_checkpoints
 
-# Variables d'environnement
+# Environment variables
 .env
 .env.local
 .env.*.local
@@ -71,11 +71,11 @@ dmypy.json
 # Logs
 *.log
 
-# Bases de données locales
+# Local databases
 *.db
 *.sqlite
 *.sqlite3
 
-# Fichiers OS
+# OS files
 Thumbs.db
 .DS_Store

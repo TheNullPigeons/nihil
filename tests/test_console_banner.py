@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Tests pour nihil.console.banner."""
+"""Tests for nihil.console.banner."""
 
 import pytest
 from io import StringIO
@@ -36,5 +36,5 @@ class TestPrintBanner:
     def test_print_compact_banner_writes_to_buffer(self):
         buf = StringIO()
         print_compact_banner(file=buf)
-        # print_compact_banner utilise get_banner() (full ASCII art)
+        # print_compact_banner uses get_banner() (full ASCII art)
         assert "TheNullPigeons" in buf.getvalue()

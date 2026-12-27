@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Gestion Docker : images et conteneurs Nihil."""
+"""Docker management: Nihil images and containers."""
 
 import io
 import os
@@ -98,7 +98,7 @@ class NihilManager:
             self.client.ping()
             self.formatter = NihilFormatter()
         except docker.errors.DockerException as e:
-            raise DockerUnavailable(f"Impossible de se connecter à Docker: {e}")
+            raise DockerUnavailable(f"Cannot connect to Docker: {e}")
 
     def ensure_image_exists(self, image: str = None) -> bool:
         if image is None:
@@ -117,7 +117,7 @@ class NihilManager:
                 raise ImagePullFailed(image=image, message=f"Failed to pull image '{image}': {e}")
 
     def get_image_labels(self, image_or_tag) -> Dict[str, str]:
-        """Retourne les labels d'une image (objet docker.Image ou tag string)."""
+        """Return the labels of an image (docker.Image object or tag string)."""
         try:
             img = image_or_tag if hasattr(image_or_tag, "attrs") else self.client.images.get(image_or_tag)
             return img.attrs.get("Config", {}).get("Labels") or {}
@@ -127,7 +127,7 @@ class NihilManager:
             return {}
 
     def get_image_version(self, image_or_tag) -> Optional[str]:
-        """Retourne org.nihil.version pour l'image (None si absent/local)."""
+        """Return org.nihil.version of the image (None if missing or local)."""
         version = self.get_image_labels(image_or_tag).get("org.nihil.version")
         if not version or version == "local":
             return None
@@ -135,19 +135,19 @@ class NihilManager:
 
     @staticmethod
     def _is_stable_version(version: str) -> bool:
-        """True si la version ressemble à un release tag (1.2.3, v1.2.3), False pour une ref mouvante (main, dev, etc.)."""
+        """True if the version looks like a release tag (1.2.3, v1.2.3), False for a moving ref (main, dev, etc.)."""
         v = version[1:] if version.startswith("v") else version
         return bool(v) and v[0].isdigit() and "." in v
 
     def get_version_label(self, image_or_container, is_current: Optional[bool]) -> Optional[str]:
-        """Label de version à afficher (None = ne rien afficher).
+        """Version label to display (None = display nothing).
 
-        Règles :
-        - Version stable (v1.2.3) : toujours affichée, jamais suffixée d'un short_id.
-        - Version non-stable (branche genre 'main') :
-            - is_current=True  -> None (info redondante avec le badge 'Current').
-            - is_current=False -> 'main @<short_id>' pour distinguer plusieurs builds.
-            - is_current=None  -> 'main @<short_id>' aussi (par sécurité).
+        Rules:
+        - Stable version (v1.2.3): always displayed, never followed by a short_id.
+        - Non-stable version (a branch such as 'main'):
+            - is_current=True  -> None (redundant with the 'Current' badge).
+            - is_current=False -> 'main @<short_id>' to tell several builds apart.
+            - is_current=None  -> 'main @<short_id>' too (to be safe).
         """
         image = getattr(image_or_container, "image", image_or_container)
         version = self.get_image_version(image)
@@ -207,12 +207,12 @@ class NihilManager:
             return None
 
     def get_image_display_version(self, image_or_tag) -> Optional[str]:
-        """Version affichable : suffixe le short_id quand le label n'est pas un tag stable.
+        """Version to display: adds the short_id when the label is not a stable tag.
 
-        Pour les release tags (v1.2.3), retourne la version telle quelle car le tag git
-        est déjà unique. Pour une ref mouvante (main, dev), suffixe avec @<short_id>
-        pour distinguer plusieurs builds successifs de la même branche.
-        Une référence upstream :latest est affichée main, même après promotion depuis dev.
+        For release tags (v1.2.3), return the version as is because the git tag
+        is already unique. For a moving ref (main, dev), add @<short_id>
+        to tell successive builds of the same branch apart.
+        An upstream :latest reference is displayed as main, even after a promotion from dev.
         """
         version = self.get_image_version(image_or_tag)
         if not version:
@@ -232,7 +232,7 @@ class NihilManager:
             return version
 
     def _variant_for_image_tag(self, image_tag: str, labels: Optional[Dict[str, str]] = None) -> Optional[str]:
-        """Déduit le variant ('full', 'ad', ...) depuis un tag d'image ou ses labels."""
+        """Find the variant ('full', 'ad', ...) from an image tag or its labels."""
         if labels is None:
             labels = {}
         variant = labels.get("org.nihil.variant")
@@ -248,10 +248,10 @@ class NihilManager:
         return None
 
     def snapshot_local_image_as_version(self, image_tag: str) -> Optional[str]:
-        """Avant un pull, conserve l'image sous nihil/<variant>:<version>-<image-id>.
+        """Before a pull, keep the image as nihil/<variant>:<version>-<image-id>.
 
-        Permet de conserver une référence nommée vers l'ancienne version au lieu de la rendre dangling.
-        Retourne le nouveau tag créé, ou None si rien à faire.
+        This keeps a named reference to the old version instead of leaving it dangling.
+        Return the new tag, or None if there is nothing to do.
         """
         try:
             img = self.client.images.get(image_tag)
@@ -268,7 +268,7 @@ class NihilManager:
         if not variant:
             return None
 
-        # Sanitize version pour usage en tag docker (alphanum, '.', '-', '_')
+        # Sanitize the version for use in a docker tag (alphanum, '.', '-', '_')
         safe_version = "".join(c if (c.isalnum() or c in "._-") else "_" for c in version)
         if not safe_version:
             return None
@@ -285,8 +285,8 @@ class NihilManager:
             return None
 
     def _pull_with_progress(self, image: str) -> Optional[str]:
-        # Préserve une référence nommée vers l'image locale courante avant de pull
-        # (sinon elle deviendrait dangling quand le tag :latest sera réassigné).
+        # Keep a named reference to the current local image before the pull
+        # (otherwise it would become dangling when the :latest tag moves).
         try:
             before = self.client.images.get(image)
         except docker.errors.APIError:
@@ -562,8 +562,8 @@ class NihilManager:
                 container_config["ports"][port_key] = host_binding
         if environment:
             container_config["environment"] = self._env_as_dict(container_config.get("environment"))
-            # Fusionné en dernier : les variables passées par l'utilisateur (--env)
-            # ont la priorité sur celles fixées automatiquement par nihil ci-dessus.
+            # Merged last: the variables given by the user (--env)
+            # take precedence over the ones nihil sets above.
             container_config["environment"].update(environment)
         if systemd:
             self._configure_systemd(container_config)
@@ -576,7 +576,7 @@ class NihilManager:
             self._prepare_systemd_container(container, container_config)
             return container
         except docker.errors.APIError as e:
-            raise ContainerCreateFailed(name=name, message=f"Erreur création conteneur: {e}")
+            raise ContainerCreateFailed(name=name, message=f"Container creation error: {e}")
 
     def validate_systemd_support(self, image: str) -> None:
         """Check before creation, especially before upgrade removes the old container."""
@@ -657,8 +657,8 @@ class NihilManager:
         return NIHIL_HOME / "state" / getattr(container, "name", "<unknown>") / "hosts.tar"
 
     def _backup_hosts(self, container) -> None:
-        """Sauvegarde /etc/hosts avant un stop, car Docker le régénère à chaque start
-        et écraserait sinon les entrées ajoutées manuellement dans le container."""
+        """Save /etc/hosts before a stop, because Docker regenerates it at each start
+        and would otherwise overwrite the entries added by hand in the container."""
         tar_bytes = self.extract_container_data(container, ["/etc/hosts"]).get("/etc/hosts")
         if not tar_bytes:
             return
@@ -700,7 +700,7 @@ class NihilManager:
             self._restore_hosts_backup(container)
             return True
         except docker.errors.APIError as e:
-            raise ContainerStartFailed(name=getattr(container, "name", "<unknown>"), message=f"Erreur start: {e}")
+            raise ContainerStartFailed(name=getattr(container, "name", "<unknown>"), message=f"Start error: {e}")
 
     def stop_container(self, container, timeout: int = 10) -> bool:
         self._backup_hosts(container)
@@ -708,7 +708,7 @@ class NihilManager:
             container.stop(timeout=timeout)
             return True
         except docker.errors.APIError as e:
-            raise ContainerStopFailed(name=getattr(container, "name", "<unknown>"), message=f"Erreur stop: {e}")
+            raise ContainerStopFailed(name=getattr(container, "name", "<unknown>"), message=f"Stop error: {e}")
 
     def remove_container(self, container, force: bool = False) -> bool:
         name = getattr(container, "name", None)
@@ -718,7 +718,7 @@ class NihilManager:
                 shutil.rmtree(NIHIL_HOME / "state" / name, ignore_errors=True)
             return True
         except docker.errors.APIError as e:
-            raise ContainerRemoveFailed(name=getattr(container, "name", "<unknown>"), message=f"Erreur remove: {e}")
+            raise ContainerRemoveFailed(name=getattr(container, "name", "<unknown>"), message=f"Remove error: {e}")
 
     def get_container_workspace_path(self, container) -> Optional[str]:
         """Return the host path bind-mounted as /workspace in this container, if any."""
@@ -836,7 +836,7 @@ class NihilManager:
             return []
 
     def list_local_variants(self) -> Dict[str, str]:
-        """Retourne les builds locaux nihil/<variant>:local sous forme {variant: tag}."""
+        """Return the local builds nihil/<variant>:local as {variant: tag}."""
         local: Dict[str, str] = {}
         try:
             for img in self.client.images.list():
@@ -849,7 +849,7 @@ class NihilManager:
         return local
 
     def resolve_image_tag(self, image_arg: str) -> Optional[str]:
-        """Résout un nom de variant vers un tag Docker (registry ou build local)."""
+        """Resolve a variant name to a Docker tag (registry or local build)."""
         if image_arg in self.AVAILABLE_IMAGES:
             return self.AVAILABLE_IMAGES[image_arg]
         local_tag = f"nihil/{image_arg}:local"
@@ -1027,10 +1027,10 @@ class NihilManager:
         return output.decode("utf-8", errors="replace").strip() if exit_code == 0 and output else ""
 
     def run_user_setup_script(self, container) -> Optional[str]:
-        """Exécute /opt/my-resources/setup/load_user_setup.sh dans le container.
+        """Run /opt/my-resources/setup/load_user_setup.sh in the container.
 
-        Retourne la sortie (stdout+stderr) si le script existe, None sinon.
-        Lève une exception si le script existe mais échoue (exit code != 0).
+        Return the output (stdout+stderr) if the script exists, None otherwise.
+        Raise an exception if the script exists but fails (exit code != 0).
         """
         script = "/opt/my-resources/setup/load_user_setup.sh"
         try:
@@ -1103,7 +1103,7 @@ class NihilManager:
             signal.signal(signal.SIGINT, old)
 
     def check_image_update(self, image_tag: str) -> Optional[bool]:
-        """Retourne True si une mise à jour est disponible, False si à jour, None si le check a échoué."""
+        """Return True if an update is available, False if up to date, None if the check failed."""
         import json
         import ssl
         import urllib.request
@@ -1114,7 +1114,7 @@ class NihilManager:
             registry, rest = image_tag.split("/", 1)
             repo, tag = rest.rsplit(":", 1) if ":" in rest else (rest, "latest")
 
-            # Digest local
+            # Local digest
             try:
                 local_img = self.client.images.get(image_tag)
                 local_digest = None
@@ -1130,12 +1130,12 @@ class NihilManager:
 
             ctx = ssl.create_default_context()
 
-            # Token anonyme GHCR
+            # Anonymous GHCR token
             token_url = f"https://{registry}/token?scope=repository:{repo}:pull"
             with urllib.request.urlopen(urllib.request.Request(token_url), timeout=5, context=ctx) as resp:
                 token = json.loads(resp.read()).get("token", "")
 
-            # Digest remote via manifest
+            # Remote digest from the manifest
             manifest_url = f"https://{registry}/v2/{repo}/manifests/{tag}"
             req = urllib.request.Request(manifest_url)
             req.add_header("Authorization", f"Bearer {token}")
@@ -1152,11 +1152,11 @@ class NihilManager:
             return None
 
     def check_image_available(self, image_tag: str) -> Optional[bool]:
-        """Vérifie qu'un tag existe dans le registre sans télécharger l'image.
+        """Check that a tag exists in the registry without downloading the image.
 
-        La requête ne récupère que le manifeste Docker/OCI. Elle retourne
-        ``True`` si le tag existe, ``False`` en cas de 404 et ``None`` si le
-        registre est inaccessible ou demande une authentification inconnue.
+        The request only fetches the Docker/OCI manifest. It returns
+        ``True`` if the tag exists, ``False`` on a 404 and ``None`` if the
+        registry is unreachable or asks for an unknown authentication.
         """
         import json
         import ssl
@@ -1194,7 +1194,7 @@ class NihilManager:
             return None
 
     def snapshot_container_config(self, container) -> Dict:
-        """Extrait la configuration complète d'un container pour pouvoir le recréer à l'identique."""
+        """Extract the full configuration of a container to recreate it identically."""
         attrs = container.attrs
         host_config = attrs.get("HostConfig") or {}
         config = attrs.get("Config") or {}
@@ -1347,7 +1347,7 @@ class NihilManager:
         return volumes != before_volumes or environment != before_environment
 
     def recreate_container(self, snapshot: Dict):
-        """Recrée un container à partir d'un snapshot de configuration."""
+        """Recreate a container from a configuration snapshot."""
         container_config = {
             "name": snapshot["name"],
             "image": snapshot["image"],
@@ -1383,21 +1383,21 @@ class NihilManager:
             self._prepare_systemd_container(container, container_config)
             return container
         except docker.errors.APIError as e:
-            raise ContainerCreateFailed(name=snapshot["name"], message=f"Erreur recréation conteneur: {e}")
+            raise ContainerCreateFailed(name=snapshot["name"], message=f"Container recreation error: {e}")
 
     def extract_container_data(self, container, paths: list[str]) -> dict:
-        """Récupère une archive tar pour chaque chemin spécifié depuis le container (si existant)."""
+        """Get a tar archive of each given path from the container (if it exists)."""
         data = {}
         for path in paths:
             try:
                 stream, _ = container.get_archive(path)
                 data[path] = b"".join(chunk for chunk in stream)
             except Exception:
-                pass  # Le fichier ou dossier n'existe pas, on l'ignore
+                pass  # The file or folder does not exist: ignore it
         return data
 
     def restore_container_data(self, container, data: dict):
-        """Réinjecte les archives tar sauvegardées dans le nouveau container."""
+        """Put the saved tar archives back into the new container."""
         import os
         for path, tar_bytes in data.items():
             parent_dir = os.path.dirname(path)

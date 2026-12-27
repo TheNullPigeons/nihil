@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Tests pour nihil.cli.parser (create_parser, sous-commandes, arguments)."""
+"""Tests for nihil.cli.parser (create_parser, subcommands, arguments)."""
 
 import pytest
 
@@ -8,7 +8,7 @@ from nihil.cli.parser import create_parser
 
 
 class TestCreateParser:
-    """Parser CLI créé correctement."""
+    """The CLI parser is created correctly."""
 
     def test_parser_prog(self):
         parser = create_parser()
@@ -22,7 +22,7 @@ class TestCreateParser:
 
     def test_subparsers_required_commands(self):
         parser = create_parser()
-        # Sans argument de sous-commande, command est None
+        # Without a subcommand, command is None
         args = parser.parse_args([])
         assert args.command is None
 
@@ -157,7 +157,7 @@ class TestCreateParser:
         parser = create_parser()
         args = parser.parse_args(["exec", "c1", "bash"])
         assert args.name == "c1"
-        # exec_command (nargs="*") contient la commande à exécuter
+        # exec_command (nargs="*") holds the command to run
         assert args.exec_command == ["bash"]
         assert args.command == "exec"
 

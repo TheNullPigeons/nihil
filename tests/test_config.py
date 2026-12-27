@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Tests pour nihil.config (chemins et ensure_filesystem)."""
+"""Tests for nihil.config (paths and ensure_filesystem)."""
 
 import pytest
 from pathlib import Path
@@ -13,7 +13,7 @@ from nihil.config import (
 )
 from nihil.config.user_config import NihilConfig
 class TestConfigPaths:
-    """Vérification des constantes de chemins."""
+    """Check the path constants."""
 
     def test_nihil_home_sous_home(self):
         assert NIHIL_HOME == Path.home() / ".nihil"
@@ -26,7 +26,7 @@ class TestConfigPaths:
 
 
 class TestEnsureFilesystem:
-    """Vérification de ensure_filesystem (avec répertoire temporaire)."""
+    """Check ensure_filesystem (with a temporary directory)."""
 
     def test_ensure_filesystem_creates_setup_dirs(self, tmp_path, monkeypatch):
         monkeypatch.setattr("nihil.config.defaults.NIHIL_HOME", tmp_path / "nihil")

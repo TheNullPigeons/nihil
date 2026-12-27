@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Nihil Doctor: diagnostic de l'environnement local."""
+"""Nihil Doctor: diagnosis of the local environment."""
 
 from __future__ import annotations
 

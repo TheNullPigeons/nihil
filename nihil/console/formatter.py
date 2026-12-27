@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Formatter Nihil: formatage de la sortie CLI."""
+"""Nihil formatter: CLI output formatting."""
 
 
 class NihilFormatter:

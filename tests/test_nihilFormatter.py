@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Tests unitaires pour nihilFormatter.py"""
+"""Unit tests for nihilFormatter.py"""
 
 import pytest
 from unittest.mock import patch, MagicMock
@@ -9,10 +9,10 @@ from nihil.console import NihilFormatter
 
 
 class TestNihilFormatter:
-    """Tests pour la classe NihilFormatter"""
+    """Tests for the NihilFormatter class"""
     
     def test_strip_ansi_removes_codes(self):
-        """Test _strip_ansi enlève les codes ANSI"""
+        """_strip_ansi removes ANSI codes"""
         formatter = NihilFormatter(use_colors=False)
         
         text_with_ansi = "\033[1;31mRed text\033[0m"
@@ -22,7 +22,7 @@ class TestNihilFormatter:
         assert "\033" not in stripped
     
     def test_strip_ansi_preserves_text(self):
-        """Test _strip_ansi préserve le texte normal"""
+        """_strip_ansi keeps normal text"""
         formatter = NihilFormatter(use_colors=False)
         
         text = "Normal text without codes"
@@ -31,7 +31,7 @@ class TestNihilFormatter:
         assert stripped == text
     
     def test_real_len_ignores_ansi(self):
-        """Test _real_len ignore les codes ANSI"""
+        """_real_len ignores ANSI codes"""
         formatter = NihilFormatter(use_colors=False)
         
         text_with_ansi = "\033[1;31mHello\033[0m"
@@ -40,7 +40,7 @@ class TestNihilFormatter:
         assert length == 5
     
     def test_success_with_colors(self):
-        """Test success() avec couleurs activées"""
+        """success() with colors enabled"""
         formatter = NihilFormatter(use_colors=True)
         
         result = formatter.success("Operation succeeded")
@@ -51,7 +51,7 @@ class TestNihilFormatter:
         assert formatter.RESET in result
     
     def test_success_without_colors(self):
-        """Test success() sans couleurs"""
+        """success() without colors"""
         formatter = NihilFormatter(use_colors=False)
         
         result = formatter.success("Operation succeeded")
@@ -62,7 +62,7 @@ class TestNihilFormatter:
         assert formatter.RESET not in result
     
     def test_error_with_colors(self):
-        """Test error() avec couleurs"""
+        """error() with colors"""
         formatter = NihilFormatter(use_colors=True)
         
         result = formatter.error("Operation failed")
@@ -71,7 +71,7 @@ class TestNihilFormatter:
         assert formatter.RED in result
     
     def test_info_with_colors(self):
-        """Test info() avec couleurs"""
+        """info() with colors"""
         formatter = NihilFormatter(use_colors=True)
         
         result = formatter.info("Information")
@@ -85,7 +85,7 @@ class TestNihilFormatter:
         assert f"{formatter.BLUE}[*] Setup:{formatter.RESET} Load Dockerfile" == result
     
     def test_warning_with_colors(self):
-        """Test warning() avec couleurs"""
+        """warning() with colors"""
         formatter = NihilFormatter(use_colors=True)
         
         result = formatter.warning("Warning message")
@@ -94,7 +94,7 @@ class TestNihilFormatter:
         assert formatter.YELLOW in result
     
     def test_colorize_respects_use_colors(self):
-        """Test _colorize respecte use_colors"""
+        """_colorize respects use_colors"""
         formatter_colors = NihilFormatter(use_colors=True)
         formatter_no_colors = NihilFormatter(use_colors=False)
         

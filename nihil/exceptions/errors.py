@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Exceptions Nihil (erreurs métier et codes de sortie)."""
+"""Nihil exceptions (domain errors and exit codes)."""
 
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ class DockerUnavailable(NihilError):
             message=message,
             exit_code=2,
             hint=hint
-            or "Vérifie que Docker tourne et que ton utilisateur a accès au socket Docker.",
+            or "Check that Docker is running and that your user can access the Docker socket.",
         )
 
 
@@ -39,9 +39,9 @@ class ImageNotFound(NihilError):
 
     def __init__(self, image: str, message: Optional[str] = None, hint: Optional[str] = None):
         super().__init__(
-            message=message or f"Image introuvable: '{image}'",
+            message=message or f"Image not found: '{image}'",
             exit_code=3,
-            hint=hint or "Essaie `nihil info` ou vérifie ta connexion au registry.",
+            hint=hint or "Try `nihil info` or check your connection to the registry.",
         )
         self.image = image
 
@@ -53,7 +53,7 @@ class ImagePullFailed(NihilError):
         super().__init__(
             message=message or f"Impossible de pull l'image: '{image}'",
             exit_code=3,
-            hint=hint or "Vérifie l'accès au registry (auth, réseau) et le nom d'image.",
+            hint=hint or "Check the access to the registry (auth, network) and the image name.",
         )
         self.image = image
 
@@ -62,7 +62,7 @@ class ContainerNotFound(NihilError):
     """Raised when a container does not exist."""
 
     def __init__(self, name: str, message: Optional[str] = None):
-        super().__init__(message=message or f"Conteneur introuvable: '{name}'", exit_code=4)
+        super().__init__(message=message or f"Container not found: '{name}'", exit_code=4)
         self.name = name
 
 
@@ -70,7 +70,7 @@ class ContainerNotRunning(NihilError):
     """Raised when a container exists but is not running."""
 
     def __init__(self, name: str, message: Optional[str] = None):
-        super().__init__(message=message or f"Le conteneur '{name}' n'est pas en cours d'exécution.", exit_code=5)
+        super().__init__(message=message or f"Container '{name}' is not running.", exit_code=5)
         self.name = name
 
 
@@ -79,7 +79,7 @@ class ContainerCreateFailed(NihilError):
 
     def __init__(self, name: str, message: Optional[str] = None, hint: Optional[str] = None):
         super().__init__(
-            message=message or f"Échec de création du conteneur: '{name}'",
+            message=message or f"Failed to create container: '{name}'",
             exit_code=6,
             hint=hint,
         )
@@ -90,7 +90,7 @@ class ContainerStartFailed(NihilError):
     """Raised when container start fails."""
 
     def __init__(self, name: str, message: Optional[str] = None):
-        super().__init__(message=message or f"Échec du démarrage du conteneur: '{name}'", exit_code=7)
+        super().__init__(message=message or f"Failed to start container: '{name}'", exit_code=7)
         self.name = name
 
 
@@ -98,7 +98,7 @@ class ContainerStopFailed(NihilError):
     """Raised when container stop fails."""
 
     def __init__(self, name: str, message: Optional[str] = None):
-        super().__init__(message=message or f"Échec de l'arrêt du conteneur: '{name}'", exit_code=8)
+        super().__init__(message=message or f"Failed to stop container: '{name}'", exit_code=8)
         self.name = name
 
 
@@ -106,7 +106,7 @@ class ContainerRemoveFailed(NihilError):
     """Raised when container removal fails."""
 
     def __init__(self, name: str, message: Optional[str] = None):
-        super().__init__(message=message or f"Échec de suppression du conteneur: '{name}'", exit_code=9)
+        super().__init__(message=message or f"Failed to remove container: '{name}'", exit_code=9)
         self.name = name
 
 
@@ -114,5 +114,5 @@ class ImageRemoveFailed(NihilError):
     """Raised when removing an image fails."""
 
     def __init__(self, image: str, message: Optional[str] = None):
-        super().__init__(message=message or f"Échec de suppression de l'image: '{image}'", exit_code=10)
+        super().__init__(message=message or f"Failed to remove image: '{image}'", exit_code=10)
         self.image = image

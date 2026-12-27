@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Tests unitaires pour nihilManager.py"""
+"""Unit tests for nihilManager.py"""
 
 import pytest
 from types import SimpleNamespace
@@ -20,10 +20,10 @@ from nihil.exceptions import (
 
 
 class TestNihilManager:
-    """Tests pour la classe NihilManager"""
+    """Tests for the NihilManager class"""
     
     def test_init_success(self, mock_docker_client):
-        """Test initialisation réussie avec Docker disponible"""
+        """Initialization succeeds when Docker is available"""
         with patch('nihil.manager.manager.docker.from_env', return_value=mock_docker_client):
             with patch('nihil.manager.manager.ensure_filesystem'):
                 manager = NihilManager()
@@ -31,7 +31,7 @@ class TestNihilManager:
                 mock_docker_client.ping.assert_called_once()
     
     def test_init_docker_unavailable(self, mock_docker_client):
-        """Test initialisation échoue si Docker indisponible"""
+        """Initialization fails when Docker is unavailable"""
         mock_docker_client.ping.side_effect = docker.errors.DockerException("Connection refused")
         
         with patch('nihil.manager.manager.docker.from_env', return_value=mock_docker_client):
@@ -94,7 +94,7 @@ class TestNihilManager:
         )
 
     def test_ensure_image_exists_image_found(self, mock_docker_client):
-        """Test ensure_image_exists quand l'image existe déjà"""
+        """ensure_image_exists when the image already exists"""
         mock_image = MagicMock()
         mock_docker_client.images.get.return_value = mock_image
         
@@ -107,7 +107,7 @@ class TestNihilManager:
                 mock_docker_client.images.get.assert_called_once_with("test-image:latest")
     
     def test_ensure_image_exists_pull_success(self, mock_docker_client, mock_formatter):
-        """Test ensure_image_exists quand il faut pull l'image (manager utilise _pull_with_progress)."""
+        """ensure_image_exists when the image must be pulled (the manager uses _pull_with_progress)."""
         mock_docker_client.images.get.side_effect = docker.errors.ImageNotFound("Not found")
         
         with patch('nihil.manager.manager.docker.from_env', return_value=mock_docker_client):
@@ -121,7 +121,7 @@ class TestNihilManager:
                         mock_pull.assert_called_once_with("test-image:latest")
     
     def test_pull_with_progress_sets_platform_on_arm(self, mock_docker_client):
-        """Test pull force linux/amd64 sur un hôte ARM."""
+        """The pull forces linux/amd64 on an ARM host."""
         mock_docker_client.api.pull.return_value = []
 
         with patch('nihil.manager.manager.docker.from_env', return_value=mock_docker_client):
@@ -152,7 +152,7 @@ class TestNihilManager:
         assert "a1 Pull complete" in out and "b2 Already exists" in out and "━" not in out
 
     def test_pull_with_progress_uses_native_platform_on_amd64(self, mock_docker_client):
-        """Test pull laisse Docker choisir sur un hôte amd64."""
+        """The pull lets Docker choose on an amd64 host."""
         mock_docker_client.api.pull.return_value = []
 
         with patch('nihil.manager.manager.docker.from_env', return_value=mock_docker_client):
@@ -189,7 +189,7 @@ class TestNihilManager:
             manager.client.images.remove.assert_called_once_with("nihil/full:dev-old", noprune=True)
 
     def test_ensure_image_exists_pull_fails(self, mock_docker_client):
-        """Test ensure_image_exists quand le pull échoue (manager utilise _pull_with_progress)."""
+        """ensure_image_exists when the pull fails (the manager uses _pull_with_progress)."""
         mock_docker_client.images.get.side_effect = docker.errors.ImageNotFound("Not found")
         
         with patch('nihil.manager.manager.docker.from_env', return_value=mock_docker_client):
@@ -201,7 +201,7 @@ class TestNihilManager:
                             manager.ensure_image_exists("test-image:latest")
     
     def test_create_container_config_defaults(self, mock_docker_client):
-        """Test création de container avec valeurs par défaut"""
+        """Container creation with default values"""
         mock_container = MagicMock()
         mock_docker_client.containers.create.return_value = mock_container
         mock_docker_client.images.get.return_value = MagicMock()
@@ -242,7 +242,7 @@ class TestNihilManager:
         assert environment["QT_X11_NO_MITSHM"] == "1"
 
     def test_create_container_with_wayland_mounts_socket(self, mock_docker_client, tmp_path):
-        """Wayland expose uniquement le socket nécessaire au container."""
+        """Wayland only exposes the socket the container needs."""
         wayland_socket = tmp_path / "wayland-1"
         wayland_socket.write_text("", encoding="utf-8")
         mock_docker_client.containers.create.return_value = MagicMock()
@@ -269,7 +269,7 @@ class TestNihilManager:
         assert config["environment"]["NIHIL_WAYLAND"] == "1"
     
     def test_create_container_sets_platform_on_arm(self, mock_docker_client):
-        """Test création de container force linux/amd64 sur un hôte ARM."""
+        """Container creation forces linux/amd64 on an ARM host."""
         mock_container = MagicMock()
         mock_docker_client.containers.create.return_value = mock_container
         mock_docker_client.images.get.return_value = MagicMock()
@@ -283,7 +283,7 @@ class TestNihilManager:
                     assert mock_docker_client.containers.create.call_args.kwargs["platform"] == "linux/amd64"
 
     def test_create_container_uses_native_platform_on_amd64(self, mock_docker_client):
-        """Test création de container laisse Docker choisir sur un hôte amd64."""
+        """Container creation lets Docker choose on an amd64 host."""
         mock_container = MagicMock()
         mock_docker_client.containers.create.return_value = mock_container
         mock_docker_client.images.get.return_value = MagicMock()
@@ -297,7 +297,7 @@ class TestNihilManager:
                     assert "platform" not in mock_docker_client.containers.create.call_args.kwargs
 
     def test_create_container_with_privileged(self, mock_docker_client):
-        """Test création de container avec --privileged"""
+        """Container creation with --privileged"""
         mock_container = MagicMock()
         mock_docker_client.containers.create.return_value = mock_container
         mock_docker_client.images.get.return_value = MagicMock()
@@ -311,7 +311,7 @@ class TestNihilManager:
                 assert call_args.kwargs["privileged"] is True
     
     def test_create_container_with_workspace(self, mock_docker_client):
-        """Test création de container avec workspace volume"""
+        """Container creation with a workspace volume"""
         mock_container = MagicMock()
         mock_docker_client.containers.create.return_value = mock_container
         mock_docker_client.images.get.return_value = MagicMock()
@@ -329,7 +329,7 @@ class TestNihilManager:
                 assert volumes["/tmp/test"]["mode"] == "rw"
     
     def test_create_container_with_network_mode(self, mock_docker_client):
-        """Test création de container avec network_mode"""
+        """Container creation with network_mode"""
         mock_container = MagicMock()
         mock_docker_client.containers.create.return_value = mock_container
         mock_docker_client.images.get.return_value = MagicMock()
@@ -375,7 +375,7 @@ class TestNihilManager:
         assert call_args.kwargs["ports"]["6901/tcp"] == ("127.0.0.1", 6901)
 
     def test_create_container_with_vpn(self, mock_docker_client, tmp_path):
-        """Test création de container avec OpenVPN."""
+        """Container creation with OpenVPN."""
         vpn_file = tmp_path / "client.ovpn"
         vpn_file.write_text("client\n", encoding="utf-8")
         mock_container = MagicMock()
@@ -396,7 +396,7 @@ class TestNihilManager:
         assert config["devices"] == ["/dev/net/tun"]
 
     def test_create_container_with_wireguard(self, mock_docker_client, tmp_path):
-        """Un .conf est monté comme config WireGuard (interface wg0)."""
+        """A .conf is mounted as a WireGuard config (wg0 interface)."""
         vpn_file = tmp_path / "htb.conf"
         vpn_file.write_text("[Interface]\n", encoding="utf-8")
         mock_docker_client.containers.create.return_value = MagicMock()
@@ -413,7 +413,7 @@ class TestNihilManager:
         assert config["cap_add"] == ["NET_ADMIN"]
 
     def test_create_container_with_vpn_never_uses_host_network(self, mock_docker_client, tmp_path):
-        """Le VPN doit rester isolé du namespace réseau de l'hôte."""
+        """The VPN must stay isolated from the host network namespace."""
         vpn_file = tmp_path / "client.ovpn"
         vpn_file.write_text("client\n", encoding="utf-8")
         mock_docker_client.containers.create.return_value = MagicMock()
@@ -433,7 +433,7 @@ class TestNihilManager:
         assert config["network_mode"] == "bridge"
     
     def test_recreate_vpn_container_never_uses_host_network(self, mock_docker_client):
-        """La recréation d'un container VPN garde le VPN hors du namespace réseau hôte."""
+        """Recreating a VPN container keeps the VPN out of the host network namespace."""
         mock_docker_client.containers.create.return_value = MagicMock()
         snapshot = {
             "name": "vpn-container",
@@ -515,7 +515,7 @@ class TestNihilManager:
         }
 
     def test_create_container_fails(self, mock_docker_client):
-        """Test création de container échoue"""
+        """Container creation fails"""
         mock_docker_client.images.get.return_value = MagicMock()
         mock_response = MagicMock()
         mock_response.status_code = 500
@@ -528,8 +528,8 @@ class TestNihilManager:
                     manager.create_container("test-container")
     
     def test_list_containers_filters_nihil(self, mock_docker_client):
-        """Test list_containers filtre correctement les conteneurs nihil"""
-        # Créer des mocks de conteneurs
+        """list_containers filters the nihil containers correctly"""
+        # Create container mocks
         nihil_container = MagicMock()
         nihil_container.image.tags = ["ghcr.io/thenullpigeons/full:latest"]
         nihil_container.attrs = {"Config": {"Image": "ghcr.io/thenullpigeons/full:latest"}}
@@ -549,9 +549,9 @@ class TestNihilManager:
                 assert containers[0] == nihil_container
     
     def test_list_containers_filters_by_config_image(self, mock_docker_client):
-        """Test list_containers filtre par Config.Image même sans tags"""
+        """list_containers filters on Config.Image even without tags"""
         nihil_container = MagicMock()
-        nihil_container.image.tags = []  # Pas de tags (image supprimée)
+        nihil_container.image.tags = []  # No tags (image removed)
         nihil_container.attrs = {"Config": {"Image": "ghcr.io/thenullpigeons/full:latest"}}
 
         mock_docker_client.containers.list.return_value = [nihil_container]
@@ -565,7 +565,7 @@ class TestNihilManager:
                 assert containers[0] == nihil_container
 
     def test_get_image_version_reads_label(self, mock_docker_client):
-        """get_image_version retourne la valeur du label org.nihil.version."""
+        """get_image_version returns the value of the org.nihil.version label."""
         mock_image = MagicMock()
         mock_image.attrs = {"Config": {"Labels": {"org.nihil.version": "1.2.3"}}}
         mock_docker_client.images.get.return_value = mock_image
@@ -576,7 +576,7 @@ class TestNihilManager:
                 assert manager.get_image_version("ghcr.io/thenullpigeons/full:latest") == "1.2.3"
 
     def test_get_image_version_ignores_local(self, mock_docker_client):
-        """get_image_version retourne None pour les builds locaux."""
+        """get_image_version returns None for local builds."""
         mock_image = MagicMock()
         mock_image.attrs = {"Config": {"Labels": {"org.nihil.version": "local"}}}
         mock_docker_client.images.get.return_value = mock_image
@@ -587,7 +587,7 @@ class TestNihilManager:
                 assert manager.get_image_version("nihil/full:local") is None
 
     def test_snapshot_local_image_retags_before_pull(self, mock_docker_client):
-        """snapshot_local_image_as_version donne un tag unique avec l'identifiant de l'image."""
+        """snapshot_local_image_as_version gives a unique tag with the image ID."""
         mock_image = MagicMock()
         mock_image.tags = ["ghcr.io/thenullpigeons/full:latest"]
         mock_image.short_id = "sha256:abc123def456"
@@ -603,7 +603,7 @@ class TestNihilManager:
                 mock_image.tag.assert_called_once_with(repository="nihil/full", tag="1.0.0-abc123def456")
 
     def test_snapshot_local_image_skips_when_no_version(self, mock_docker_client):
-        """snapshot_local_image_as_version ne fait rien si pas de label version."""
+        """snapshot_local_image_as_version does nothing without a version label."""
         mock_image = MagicMock()
         mock_image.tags = ["ghcr.io/thenullpigeons/full:latest"]
         mock_image.attrs = {"Config": {"Labels": {}}}
@@ -616,7 +616,7 @@ class TestNihilManager:
                 mock_image.tag.assert_not_called()
 
     def test_is_container_image_current_true(self, mock_docker_client):
-        """is_container_image_current True quand l'image du container == :latest local."""
+        """is_container_image_current is True when the container image == local :latest."""
         latest_img = MagicMock()
         latest_img.id = "sha256:abc"
         container_img = MagicMock()
@@ -634,7 +634,7 @@ class TestNihilManager:
                 assert manager.is_container_image_current(container) is True
 
     def test_is_container_image_current_false(self, mock_docker_client):
-        """is_container_image_current False quand l'image du container != :latest local."""
+        """is_container_image_current is False when the container image != local :latest."""
         latest_img = MagicMock()
         latest_img.id = "sha256:new"
         container_img = MagicMock()
@@ -652,7 +652,7 @@ class TestNihilManager:
                 assert manager.is_container_image_current(container) is False
 
     def test_display_version_stable_semver_unchanged(self, mock_docker_client):
-        """Une version semver (v1.2.3) est affichée telle quelle, sans short_id."""
+        """A semver version (v1.2.3) is displayed as is, without a short_id."""
         mock_image = MagicMock()
         mock_image.short_id = "sha256:abc123def456"
         mock_image.attrs = {"Config": {"Labels": {"org.nihil.version": "v1.2.3"}}}
@@ -664,7 +664,7 @@ class TestNihilManager:
                 assert manager.get_image_display_version("ghcr.io/thenullpigeons/full:latest") == "v1.2.3"
 
     def test_display_version_branch_appends_short_id(self, mock_docker_client):
-        """Une version de branche (main) est suffixée du short_id pour distinguer plusieurs builds."""
+        """A branch version (main) gets the short_id to tell several builds apart."""
         mock_image = MagicMock()
         mock_image.short_id = "sha256:abc123def456"
         mock_image.attrs = {"Config": {"Labels": {"org.nihil.version": "main"}}}
@@ -676,7 +676,7 @@ class TestNihilManager:
                 assert manager.get_image_display_version("ghcr.io/thenullpigeons/full:latest") == "main @abc123def456"
 
     def test_snapshot_local_image_idempotent(self, mock_docker_client):
-        """snapshot_local_image_as_version ne re-tag pas si le tag existe déjà."""
+        """snapshot_local_image_as_version does not tag again if the tag already exists."""
         mock_image = MagicMock()
         mock_image.tags = ["ghcr.io/thenullpigeons/full:latest", "nihil/full:1.0.0-abc123def456"]
         mock_image.short_id = "sha256:abc123def456"

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Parser CLI Nihil: sous-commandes et arguments."""
+"""Nihil CLI parser: subcommands and arguments."""
 
 from nihil.features.images import VARIANTS
 import argparse

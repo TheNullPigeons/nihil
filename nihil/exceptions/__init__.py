@@ -1,4 +1,4 @@
-# Exceptions métier (Docker, images, conteneurs)
+# Domain exceptions (Docker, images, containers)
 from nihil.exceptions.errors import (
     NihilError,
     DockerUnavailable,

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Controller CLI Nihil: point d'entrée et dispatch des commandes."""
+"""Nihil CLI controller: entry point and command dispatch."""
 
 import getpass
 import os
@@ -60,7 +60,7 @@ class NihilController:
         return console.status(f"[cyan]{message}[/]", spinner="dots")
 
     def _image_registry_statuses(self, image_tags):
-        """Retourne la disponibilité des tags sans télécharger leurs couches."""
+        """Return whether the tags are available, without downloading their layers."""
         tags = list(dict.fromkeys(image_tags))
         with ThreadPoolExecutor(max_workers=min(4, len(tags) or 1)) as executor:
             results = executor.map(self.manager.check_image_available, tags)
@@ -112,7 +112,7 @@ class NihilController:
         return bool(value) and all(char.isdigit() or char in ",-" for char in value)
 
     def _format_image_status(self, image_tag, registry_status):
-        """Décrit à la fois la disponibilité distante et l'état de la copie locale."""
+        """Describe both the remote availability and the state of the local copy."""
         if image_tag.startswith("nihil/"):
             return ("Local", self.formatter.CYAN)
         if registry_status is False:
@@ -351,8 +351,8 @@ class NihilController:
             pass
 
     def _parse_env_args(self, env_args: Optional[List[str]]) -> Optional[Dict[str, str]]:
-        """Convertit une liste de '--env KEY[=VALUE]' en dict. VALUE absente => valeur reprise de l'hôte.
-        Renvoie None (et affiche une erreur) si un KEY est invalide."""
+        """Turn a list of '--env KEY[=VALUE]' into a dict. Without VALUE, the value comes from the host.
+        Return None (and print an error) if a KEY is invalid."""
         environment: Dict[str, str] = {}
         for item in env_args or []:
             key, sep, value = item.partition("=")
@@ -499,7 +499,7 @@ class NihilController:
             if getattr(args, field, None) is None:
                 setattr(args, field, False)
 
-        # Appliquer les defaults de config pour les options non spécifiées par l'utilisateur
+        # Apply the config defaults to the options the user did not give
         if args.network is None:
             args.network = config.default_network
         if not self._apply_vpn_network_policy(args, explicit_network):
@@ -535,7 +535,7 @@ class NihilController:
                 if self._prompt_install_nihil_resources(nr_path):
                     rc = self._clone_nihil_resources(nr_path)
                     if rc != 0:
-                        # Échec ou refus du clone : on continue sans monter
+                        # Clone failed or refused: go on without mounting it
                         args.no_nihil_resources = True
                 else:
                     args.no_nihil_resources = True
@@ -638,7 +638,7 @@ class NihilController:
             if workspace_path is None and getattr(args, "workspace_here", False):
                 workspace_path = os.getcwd()
             
-            # Utiliser le default de la config, ou créer un propre au container par défaut
+            # Use the config default, or create one for this container
             if workspace_path is None:
                 if getattr(config, "default_workspace", None):
                     workspace_path = str(config.default_workspace)
@@ -817,7 +817,7 @@ class NihilController:
         return 0
 
     def _check_image_update(self, container) -> Optional[bool]:
-        """Lance le check de mise à jour dans un thread avec timeout de 5s."""
+        """Run the update check in a thread, with a 5s timeout."""
         import concurrent.futures
         try:
             image_tag = container.image.tags[0] if container.image.tags else None
@@ -1299,7 +1299,7 @@ class NihilController:
                 errors += 1
                 continue
 
-            # Identifier les containers utilisant actuellement cette image (avant pull)
+            # Find the containers that use this image now (before the pull)
             old_id = None
             old_display_version = None
             affected_containers: List[str] = []
@@ -1307,7 +1307,7 @@ class NihilController:
                 old_img = self.manager.client.images.get(image_tag)
                 old_id = old_img.short_id
                 old_display_version = self.manager.get_image_display_version(old_img)
-                # Containers utilisant cette image (running ou stopped)
+                # Containers using this image (running or stopped)
                 all_containers = self.manager.client.containers.list(all=True)
                 for c in all_containers:
                     if c.image.id == old_img.id and any("nihil" in (t or "") for t in (c.image.tags or [c.attrs.get("Config", {}).get("Image", "")])):
@@ -1342,7 +1342,7 @@ class NihilController:
                 print(self.formatter.error(f"Failed to update '{variant}': {e}"))
                 errors += 1
 
-        # Avertir l'utilisateur si des containers tournent encore sur l'ancienne image
+        # Warn the user if containers still run on the old image
         if containers_to_upgrade:
             print()
             print(self.formatter.warning(
@@ -1358,7 +1358,7 @@ class NihilController:
 
 
     def _cmd_upgrade(self, args) -> int:
-        """Met à jour l'image d'un ou plusieurs containers et les recrée à l'identique."""
+        """Update the image of one or more containers and recreate them identically."""
         container_names: List[str] = getattr(args, "names", []) or []
         upgrade_all = getattr(args, "all", False)
         upgrade_stopped = getattr(args, "stopped", False)
@@ -1377,7 +1377,7 @@ class NihilController:
                 return 0
             container_names = [c.name for c in nihil_containers]
 
-        # Si aucun nom fourni → sélection interactive parmi les containers nihil
+        # No name given: pick from the nihil containers
         if not container_names:
             from nihil.features.container_selector import select_containers
             nihil_containers = self.manager.list_containers(all=True)
@@ -1418,14 +1418,14 @@ class NihilController:
         pulled_images: set[str] = set()
         for container_name in container_names:
 
-            # 1. Récupérer le container
+            # 1. Get the container
             container = self.manager.get_container(container_name)
             if not container:
                 print(self.formatter.error(f"Container '{container_name}' not found."))
                 errors += 1
                 continue
 
-            # 2. Snapshot de la config + déterminer l'image cible
+            # 2. Snapshot the config and find the target image
             snapshot = self.manager.snapshot_container_config(container)
             current_image_tag = snapshot["image"]
             config_changes: List[str] = []
@@ -1483,14 +1483,14 @@ class NihilController:
                     snapshot_env[key] = value
                     config_changes.append(f"env: {key}")
 
-            # Récupérer l'ID de l'image actuellement utilisée par le container (peut être dangling)
+            # Get the ID of the image the container uses now (it may be dangling)
             try:
                 old_id = container.image.id
                 old_short = container.image.short_id
             except Exception:
                 old_id, old_short = None, None
 
-            # Déduire le variant (depuis label ou tag) pour cibler le :latest correspondant
+            # Find the variant (from the label or the tag) to target the matching :latest
             current_labels = self.manager.get_image_labels(container.image) if old_id else {}
             current_version = self.manager.get_image_version(container.image) if old_id else None
             current_display_version = self.manager.get_image_display_version(container.image) if old_id else None
@@ -1508,7 +1508,7 @@ class NihilController:
             current_label = self.manager.short_image_name(current_image_tag)
             if current_display_version:
                 current_label = f"{current_label} ({current_display_version})"
-            # 3. Pull la nouvelle image (uniquement si --pull)
+            # 3. Pull the new image (only with --pull)
             if do_pull and target_image not in pulled_images:
                 print(self.formatter.info(f"Pulling '{target_image}'..."))
                 try:
@@ -1519,7 +1519,7 @@ class NihilController:
                     errors += 1
                     continue
             else:
-                # Vérifier que l'image cible est bien présente localement
+                # Check that the target image is present locally
                 try:
                     self.manager.client.images.get(target_image)
                 except Exception:
@@ -1592,7 +1592,7 @@ class NihilController:
             ]
             saved_files = self.manager.extract_container_data(container, paths_to_preserve)
 
-            # 4. Stopper + supprimer l'ancien container
+            # 4. Stop and remove the old container
             was_running = container.status == "running"
             if was_running:
                 print(self.formatter.info(f"Stopping container '{container_name}'..."))
@@ -1600,7 +1600,7 @@ class NihilController:
             print(self.formatter.info(f"Removing old container '{container_name}'..."))
             self.manager.remove_container(container, force=True)
 
-            # 5. Recréer le container en conservant son état initial
+            # 5. Recreate the container in its initial state
             print(self.formatter.info(f"Recreating container '{container_name}'..."))
             try:
                 new_container = self.manager.recreate_container(snapshot)
@@ -2072,7 +2072,7 @@ class NihilController:
             import subprocess
             subprocess.run(self._editor_command(CONFIG_FILE))
             return 0
-        # Affichage de la config courante
+        # Display the current config
         try:
             from rich.console import Console
             from rich.panel import Panel
@@ -2605,7 +2605,7 @@ class NihilController:
         return 0
 
     # ------------------------------------------------------------------
-    # Catalogue partagé : nihil-resources
+    # Shared catalog: nihil-resources
     # ------------------------------------------------------------------
 
     def _cmd_image(self, args) -> int:
@@ -2999,7 +2999,7 @@ class NihilController:
         return 0
 
     def _prompt_install_nihil_resources(self, target: Path) -> bool:
-        """Demande à l'utilisateur s'il veut télécharger nihil-resources. Renvoie False si stdin n'est pas un TTY."""
+        """Ask the user whether to download nihil-resources. Return False if stdin is not a TTY."""
         if not sys.stdin.isatty():
             return False
         print(self.formatter.warning(
@@ -3029,7 +3029,7 @@ class NihilController:
         print(self.formatter.info(f"Cloning {url} into {target} (with submodules)..."))
         try:
             with self._loading("Downloading nihil-resources..."):
-                # Canal dev : même branche que les images. Canal main : branche par défaut du dépôt.
+                # dev channel: same branch as the images. main channel: default branch of the repository.
                 branch = ["--branch", "dev"] if self.config.image_channel == "dev" else []
                 subprocess.run(
                     ["git", "clone", "--quiet", "--recurse-submodules", *branch, url, str(target)],
@@ -3053,13 +3053,13 @@ class NihilController:
         if rc != 0:
             return rc
         rc = self._nihil_resources_pull(path, quiet=False, pinned=pinned)
-        # --pinned : on s'arrête à ce que nihil-resources publie, sans rien prendre en amont.
+        # --pinned: stop at what nihil-resources publishes, take nothing from upstream.
         if rc != 0 or pinned:
             return rc
         return self._resources_refresh(path)
 
     def _resources_follow_channel(self, path: Path) -> int:
-        """Bascule le clone sur la branche du canal d'images (main | dev)."""
+        """Switch the clone to the branch of the image channel (main | dev)."""
         import subprocess
 
         def git(*args: str) -> subprocess.CompletedProcess:
@@ -3067,7 +3067,7 @@ class NihilController:
 
         channel = self.config.image_channel
         current = git("branch", "--show-current").stdout.strip()
-        # Seul un clone posé sur l'autre canal est basculé : une branche de travail reste en place.
+        # Only a clone on the other channel is switched: a working branch stays in place.
         if current == channel or current not in ("main", "dev"):
             return 0
         with self._loading(f"Switching nihil-resources to the {channel} channel..."):
@@ -3084,11 +3084,11 @@ class NihilController:
         return 0
 
     def _resources_restore_managed(self, path: Path) -> None:
-        """Annule les modifications locales des fichiers gérés par le catalogue.
+        """Drop the local changes of the files managed by the catalog.
 
-        Un refresh précédent les a réécrits : sans ça, git pull --ff-only échoue dès que
-        nihil-resources publie une nouvelle version de l'un d'eux. Rien n'est perdu,
-        _resources_refresh les re-télécharge juste après.
+        An earlier refresh rewrote them: without this, git pull --ff-only fails as soon as
+        nihil-resources publishes a new version of one of them. Nothing is lost,
+        _resources_refresh downloads them again right after.
         """
         import subprocess
         import tomllib
@@ -3102,8 +3102,8 @@ class NihilController:
             r["target"] for r in resources
             if r.get("kind") in ("url", "release_asset") and r.get("target")
         ]
-        # shortcut: ne couvre que les fichiers suivis par git ; un fichier du catalogue
-        # jamais commité puis ajouté upstream bloquerait encore le pull, à traiter si ça arrive.
+        # shortcut: only covers files tracked by git. A catalog file that was never
+        # committed and is then added upstream would still block the pull, handle it if it happens.
         listed = subprocess.run(
             ["git", "-C", str(path), "ls-files", "-m", "-z", "--", "resources_list.csv", *targets],
             capture_output=True,
@@ -3118,10 +3118,10 @@ class NihilController:
             )
 
     def _resources_refresh(self, path: Path) -> int:
-        """Re-télécharge les fichiers du catalogue (url, release_asset) à leur dernière version.
+        """Download the latest version of the catalog files (url, release_asset) again.
 
-        Réservé à la commande explicite : trop lent et trop gourmand en appels API GitHub
-        pour l'auto-update fait à chaque démarrage de container.
+        Only for the explicit command: too slow and too many GitHub API calls
+        for the auto-update done at each container start.
         """
         import subprocess
 
@@ -3129,7 +3129,7 @@ class NihilController:
         fetched: List[str] = []
         errors: List[str] = []
         rc = 0
-        # Deux passes par kind : les submodules viennent d'être mis à jour par git.
+        # Two passes, one per kind: git has just updated the submodules.
         with self._loading("Refreshing nihil-resources tools..."):
             for kind in ("url", "release_asset"):
                 result = subprocess.run(
@@ -3181,8 +3181,8 @@ class NihilController:
                 print(self.formatter.error(f"Failed to run sync.py: {e}"), file=sys.stderr)
                 return 1
 
-        # Par défaut : masque le détail par ressource (bruyant avec un gros catalogue)
-        # et n'affiche qu'un résumé, sauf en cas d'échec ou de --verbose.
+        # By default, hide the per-resource output (noisy with a large catalog)
+        # and only print a summary, except on failure or with --verbose.
         try:
             with self._loading("Syncing nihil-resources catalog..."):
                 result = subprocess.run(cmd, cwd=str(path), capture_output=True, text=True)
@@ -3261,10 +3261,10 @@ class NihilController:
         return 0
 
     def _resources_reset_to_remote(self, path: Path) -> bool:
-        """Réaligne le clone sur sa branche distante quand l'avance rapide est impossible.
+        """Realign the clone with its remote branch when a fast-forward is impossible.
 
-        Cas typique : l'historique de nihil-resources a été réécrit en amont. Renvoie False
-        sans rien toucher si le distant est injoignable ou si un reset détruirait du travail.
+        Typical case: the history of nihil-resources was rewritten upstream. Return False
+        without touching anything if the remote is unreachable or if a reset would destroy work.
         """
         import subprocess
 
@@ -3274,14 +3274,14 @@ class NihilController:
         with self._loading("Resetting nihil-resources to the remote branch..."):
             if git("fetch", "--quiet").returncode != 0:
                 return False
-            # Garde-fou : reset --hard effacerait des modifications non commitées.
-            # Les pointeurs de submodules bougent à chaque update, ils ne comptent pas.
+            # Safeguard: reset --hard would erase uncommitted changes.
+            # Submodule pointers move at each update, they do not count.
             if git("status", "--porcelain", "--untracked-files=no", "--ignore-submodules=all").stdout.strip():
                 print(self.formatter.warning(
                     f"{path} has uncommitted changes: not resetting it. Commit or discard them, then retry."
                 ))
                 return False
-            # Les commits locaux restent récupérables dans une branche de sauvegarde.
+            # Local commits can still be recovered from a backup branch.
             backup = ""
             if git("rev-list", "--max-count=1", "@{u}..HEAD").stdout.strip():
                 backup = f"nihil-backup-{time.strftime('%Y%m%d-%H%M%S')}"
@@ -3310,12 +3310,12 @@ class NihilController:
             if not quiet:
                 print(self.formatter.error("git is required to update nihil-resources."), file=sys.stderr)
             return 1
-        # Commande explicite uniquement : l'auto-update au start ne réécrit jamais le clone.
+        # Explicit command only: the auto-update on start never rewrites the clone.
         if result.returncode != 0 and not quiet and self._resources_reset_to_remote(path):
             result.returncode = 0
         if result.returncode != 0:
             if quiet:
-                # Erreur silencieuse (auto-update au start) : on prévient sans bloquer
+                # Silent error (auto-update on start): warn without blocking
                 print(self.formatter.warning(
                     f"nihil-resources auto-update failed (exit {result.returncode}). Run 'nihil resources update' for details."
                 ))
@@ -3330,14 +3330,14 @@ class NihilController:
                         f"git -C {path} reset --hard @{{upstream}}"
                     ), file=sys.stderr)
             return result.returncode
-        # Sans --remote, git se cale sur les commits épinglés par nihil-resources.
+        # Without --remote, git uses the commits pinned by nihil-resources.
         sub_args = ["submodule", "update", "--init", "--recursive"]
         if not pinned:
             sub_args += ["--remote", "--merge"]
         if not quiet:
             print(self.formatter.info(f"git -C {path} {' '.join(sub_args)}"))
-        # --quiet masque le détail par submodule (checkout, progression de fetch) :
-        # avec des dizaines de submodules, c'est le principal contributeur de bruit.
+        # --quiet hides the per-submodule output (checkout, fetch progress):
+        # with dozens of submodules, it is the main source of noise.
         with self._loading("Updating nihil-resources submodules..."):
             sub_result = subprocess.run(
                 ["git", "-C", str(path), *sub_args, "--quiet"],
@@ -3366,9 +3366,9 @@ class NihilController:
         if not tool:
             print(
                 self.formatter.error(
-                    "register-python-argcomplete n'est pas disponible dans le PATH.\n"
-                    "Installez argcomplete dans le même environnement que Nihil, "
-                    "puis réessayez."
+                    "register-python-argcomplete is not available in PATH.\n"
+                    "Install argcomplete in the same environment as Nihil, "
+                    "then try again."
                 ),
                 file=sys.stderr,
             )
@@ -3382,7 +3382,7 @@ class NihilController:
             print(result.stdout, end="")
             return 0
         except subprocess.CalledProcessError as e:
-            print(self.formatter.error(f"Échec de la génération du script de complétion pour {shell} : {e}"), file=sys.stderr)
+            print(self.formatter.error(f"Failed to generate the completion script for {shell}: {e}"), file=sys.stderr)
             return 1
 
 

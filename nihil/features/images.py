@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Registre d’images Nihil (variantes, noms courts pour l’affichage)."""
+"""Nihil image registry (variants, short names for display)."""
 
 # Single source of truth for the image variants. Everything that needs the
 # variant list (argparse choices, registry builders, source validation,
@@ -16,10 +16,10 @@ VARIANT_DESCRIPTIONS = {
     "mobile": "Carry it into their pocket. Android and iOS",
 }
 
-# Image par défaut
+# Default image
 DEFAULT_IMAGE = "ghcr.io/thenullpigeons/full:latest"
 
-# Variantes : nom court -> tag complet
+# Variants: short name -> full tag
 AVAILABLE_IMAGES = {
     "full": "ghcr.io/thenullpigeons/full:latest",
     "ad": "ghcr.io/thenullpigeons/ad:latest",
@@ -28,7 +28,7 @@ AVAILABLE_IMAGES = {
     "mobile": "ghcr.io/thenullpigeons/mobile:latest",
 }
 
-# Tag complet -> nom d’affichage compact
+# Full tag -> compact display name
 SHORT_NAMES = {
     "ghcr.io/thenullpigeons/full:latest": "full:main",
     "ghcr.io/thenullpigeons/full:flock": "full",
@@ -44,9 +44,9 @@ SHORT_NAMES = {
 
 
 def short_image_name(full_tag: str) -> str:
-    """Retourne un nom court pour l’affichage à partir du tag complet.
+    """Return a short display name for a full tag.
 
-    Exemples:
+    Examples:
         ‘ghcr.io/thenullpigeons/web:latest’ -> ‘web:main’
         ‘unknown/my-image:v1’ -> ‘my-image:v1’
     """

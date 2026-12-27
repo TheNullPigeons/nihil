@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Bannière Nihil: TheNullPigeons."""
+"""Nihil banner: TheNullPigeons."""
 
 import sys
 from typing import Optional
