@@ -1396,11 +1396,47 @@ class NihilManager:
                 pass  # The file or folder does not exist: ignore it
         return data
 
+    @staticmethod
+    def _merge_zsh_history(saved_tar: bytes, image_tar: bytes) -> bytes:
+        """Put the commands that only the image has before the saved history, which is kept as is."""
+        import io
+        import re
+        import tarfile
+
+        def read(archive):
+            with tarfile.open(fileobj=io.BytesIO(archive), mode="r") as tar:
+                member = tar.getmembers()[0]
+                return member, tar.extractfile(member).read()
+
+        def entries(content):
+            # A line ending with a backslash continues on the next one.
+            for entry in re.findall(rb"(?:[^\n]*\\\n)*[^\n]*\n?", content):
+                if entry.strip():
+                    entry = entry.rstrip(b"\n")
+                    yield re.sub(rb"^: \d+:\d+;", b"", entry), entry
+
+        member, saved = read(saved_tar)
+        known = {command for command, _ in entries(saved)}
+        missing = [entry + b"\n" for command, entry in entries(read(image_tar)[1]) if command not in known]
+        merged = b"".join(missing) + saved
+        member.size = len(merged)
+        output = io.BytesIO()
+        with tarfile.open(fileobj=output, mode="w") as tar:
+            tar.addfile(member, io.BytesIO(merged))
+        return output.getvalue()
+
     def restore_container_data(self, container, data: dict):
         """Put the saved tar archives back into the new container."""
         import os
         for path, tar_bytes in data.items():
             parent_dir = os.path.dirname(path)
+            if path == "/root/.zsh_history":
+                image_tar = self.extract_container_data(container, [path]).get(path)
+                if image_tar:
+                    try:
+                        tar_bytes = self._merge_zsh_history(tar_bytes, image_tar)
+                    except Exception as e:
+                        print(f"Warning: could not add the new history commands of the image: {e}", file=sys.stderr)
             try:
                 self.exec_in_container(container, f"mkdir -p \"{parent_dir}\"")
                 if path in ["/etc/hosts", "/etc/resolv.conf"]:

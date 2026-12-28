@@ -716,3 +716,39 @@ def test_get_container_returns_none_when_missing():
     manager.client.containers.get.side_effect = docker.errors.NotFound("absent")
     assert manager.get_container("ghost") is None
     assert not hasattr(manager, "container_exists")
+
+
+def _history_tar(content):
+    import io
+    import tarfile
+    member = tarfile.TarInfo(".zsh_history")
+    member.size = len(content)
+    member.mode = 0o600
+    output = io.BytesIO()
+    with tarfile.open(fileobj=output, mode="w") as tar:
+        tar.addfile(member, io.BytesIO(content))
+    return output.getvalue()
+
+
+@pytest.mark.parametrize(("image", "added"), [
+    # Known commands are skipped whatever their timestamp, multi-line ones stay whole.
+    (_history_tar(b": 1:0;nmap\n: 2:0;new\n: 3:0;for x\\\ndo y\n: 4:0;one\\\ntwo\n"), b": 2:0;new\n: 4:0;one\\\ntwo\n"),
+    (b"not a tar", b""),  # the saved history is still restored
+    (None, b""),
+])
+def test_restore_adds_new_image_commands_before_the_saved_history(image, added):
+    import io
+    import tarfile
+    saved = b": 9:5;nmap\n: 10:0;for x\\\ndo y\nplain \x83\xa9\n: 11:0;last"
+    manager = NihilManager.__new__(NihilManager)
+    manager.exec_in_container = Mock()
+    container = Mock()
+    container.get_archive.side_effect = [([image], {})] if image else docker.errors.NotFound("absent")
+
+    manager.restore_container_data(container, {"/root/.zsh_history": _history_tar(saved)})
+
+    parent, archive = container.put_archive.call_args.args
+    with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+        member = tar.getmember(".zsh_history")
+        assert (parent, member.mode) == ("/root", 0o600)
+        assert tar.extractfile(member).read() == added + saved
